@@ -67,4 +67,5 @@ pub mod util;
 pub mod vis;
 pub mod winamp;
 pub mod window;
+pub mod word_sync;
 pub mod zeroconf;
