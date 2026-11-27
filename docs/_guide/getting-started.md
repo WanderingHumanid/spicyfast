@@ -208,9 +208,11 @@ cargo install --git https://github.com/crmne/spotifast --locked
 MilkDrop uses libprojectM, which is built from source. This needs CMake, a C++
 compiler, and libclang. To build without MilkDrop or those tools, add
 `--no-default-features`. This also leaves out native Soloist audio capture on
-Mac and Windows. To keep that capture without MilkDrop, add
+Mac and Windows, the Lucid theme, and Spicy Lyrics, each of which is a Cargo
+feature of its own. To keep the audio capture without MilkDrop, add
 `--no-default-features --features soloist-native-audio` (a C++ compiler is
-still needed). On Linux, you also need the development packages for
+still needed); add `lucid` and `spicy-lyrics` to that list to keep the theme
+and the animated lyrics. On Linux, you also need the development packages for
 ALSA and PipeWire, and the windowing libraries. On Arch:
 
 ```bash

@@ -14,7 +14,7 @@
 
 use egui::Color32;
 
-use super::Palette;
+use crate::theme::Palette;
 
 /// Lucid's default seed: Spotify's green.
 pub const SEED: Color32 = Color32::from_rgb(0x1e, 0xd7, 0x60);

@@ -457,7 +457,7 @@ pub async fn word_sync(
     }
     let result = tokio::time::timeout(
         WORD_SYNC_TIMEOUT,
-        crate::word_sync::fetch(http, word_sync.track_id, word_sync.key),
+        crate::spicy::word_sync::fetch(http, word_sync.track_id, word_sync.key),
     )
     .await;
     match result {

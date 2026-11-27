@@ -59,7 +59,7 @@ fn cover_tint(app: &App) -> Option<Color32> {
     {
         return None;
     }
-    if let Some(url) = super::page_art(app, 64)
+    if let Some(url) = crate::ui::page_art(app, 64)
         && let Some(color) = app.accents.get(&url)
     {
         return Some(*color);
@@ -173,7 +173,7 @@ pub fn card_chrome(app: &App) -> f32 {
 /// The cover the backdrop and the bloom follow: the page's playlist, album,
 /// artist or show cover, or the playing song's where the page has none.
 fn backdrop_art(app: &App) -> Option<String> {
-    super::page_art(app, 640).or_else(|| {
+    crate::ui::page_art(app, 640).or_else(|| {
         app.now_playing()
             .and_then(|now| now.art_url.or(now.art_small))
     })
@@ -236,7 +236,7 @@ pub fn under_main_view(app: &mut App, ui: &Ui, page: Rect) {
     // borrowing the playing song's cover. Never ask the shared backdrop for a
     // missing cover: that resets the one it is already showing, and every
     // frame would blur the cover again.
-    let Some(art) = super::page_art(app, 640) else {
+    let Some(art) = crate::ui::page_art(app, 640) else {
         return;
     };
     let luma = app.lyrics_backdrop.bloom_luma();

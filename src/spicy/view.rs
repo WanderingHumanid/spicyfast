@@ -25,7 +25,7 @@ use crate::lyrics::Lyrics;
 use crate::model::{Action, Loadable, Page};
 use crate::theme::{self, Icon};
 
-use super::widgets;
+use crate::ui::widgets;
 
 /// Where the line being sung sits in the view: the reference keeps it on the
 /// vertical centre of the words column.
@@ -121,15 +121,15 @@ const PANEL_ID: &str = "spicy-lyrics-panel";
 /// right column. The page stays where it was; full screen is a separate step.
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let palette = theme::Palette::dark();
-    let fit = super::yielding_panel(
+    let fit = crate::ui::yielding_panel(
         ui.ctx(),
         PANEL_ID,
         theme::SIDE_PANEL_MIN_WIDTH..=640.0,
         app.settings.lyrics_width,
-        ui.available_width() - super::topbar::least_width(ui.ctx()),
+        ui.available_width() - crate::ui::topbar::least_width(ui.ctx()),
     );
-    let frame = if super::lucid::enabled(app) {
-        super::lucid::card(app, super::lucid::RADIUS)
+    let frame = if crate::lucid::enabled(app) {
+        crate::lucid::card(app, crate::lucid::RADIUS)
             .inner_margin(Margin::symmetric(12, 12))
             .outer_margin(Margin {
                 left: 8,
@@ -151,7 +151,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let response = panel.show(ui, |ui| {
         // Local to the column, so the page beside it keeps its own theme.
         theme::apply_local(ui, &palette);
-        let window_controls = super::window_controls_reservation(
+        let window_controls = crate::ui::window_controls_reservation(
             ui.ctx(),
             app.show_queue_panel,
             app.spicy_lyrics,
@@ -167,7 +167,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     });
     let width = response.response.rect.width();
     if (app.settings.lyrics_width - width).abs() > 1.0
-        && super::panel_width_chosen(ui.ctx(), PANEL_ID, &fit)
+        && crate::ui::panel_width_chosen(ui.ctx(), PANEL_ID, &fit)
     {
         app.settings.lyrics_width = width;
         app.actions.push(Action::SettingsChanged);

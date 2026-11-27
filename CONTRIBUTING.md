@@ -246,7 +246,8 @@ MilkDrop builds libprojectM
 from source, so every platform also needs CMake, a C++ compiler, and
 libclang (on Windows, vcpkg with `glew:x64-windows-static` installed and
 `VCPKG_INSTALLATION_ROOT` pointing at it); `--no-default-features` leaves
-MilkDrop out and needs none of that. CI repeats the test suite on Linux,
+MilkDrop out and needs none of that. It also leaves out the Lucid theme and
+Spicy Lyrics, which are features of their own (`lucid`, `spicy-lyrics`). CI repeats the test suite on Linux,
 macOS, and Windows. Passing CI is required, but does not replace review
 for correctness, product fit, maintainability, or security.
 

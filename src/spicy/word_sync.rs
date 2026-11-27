@@ -1,27 +1,39 @@
-//! Optional word-level lyrics from the Spicy Lyrics catalogue.
+//! Word-level lyrics from the Spicy Lyrics catalogue.
 //!
 //! The developer API returns the best sync it has for a Spotify track: a
 //! `Syllable` body carries a start and end for every word or syllable, which
-//! is what the animated view needs. It is off unless the listener chooses the
-//! provider and saves a secret key. The key lives in a private state file,
-//! never in the settings JSON or logs.
+//! is what the animated view needs. Using the API requires showing its
+//! attribution with the lyrics. The parsed [`Lyrics`] carries it, and the
+//! views render it at the end of the words.
 //!
-//! Using the API requires showing its attribution with the lyrics. The parsed
-//! [`Lyrics`] carries it, and the views render it at the end of the words.
+//! The key handling below is not optional. Settings shows, validates and
+//! removes a saved key whether or not this build carries the view, and a
+//! second copy behind the feature would drift from this one. Only the request
+//! is optional: without `spicy-lyrics`, [`fetch`] answers with no timings
+//! instead of talking to the catalogue. The key lives in a private state file,
+//! never in the settings JSON or logs.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
-use crate::lyrics::{Attribution, Credit, Line, Lyrics, Syllable};
+use crate::lyrics::Lyrics;
 use crate::paths::AppDirs;
 
+#[cfg(feature = "spicy-lyrics")]
+use crate::lyrics::{Attribution, Credit, Line, Syllable};
+#[cfg(feature = "spicy-lyrics")]
+use anyhow::Context;
+#[cfg(feature = "spicy-lyrics")]
+use std::time::Duration;
+
 /// The developer endpoint. The track id is appended to it.
+#[cfg(feature = "spicy-lyrics")]
 const API: &str = "https://api.spicylyrics.org/v1/lyrics";
 /// Where a secret key is issued.
 pub const DEVELOPERS_URL: &str = "https://developers.spicylyrics.org/";
 const KEY_FILE: &str = "spicy-lyrics-key";
+#[cfg(feature = "spicy-lyrics")]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(7);
 
 pub fn key_path(dirs: &AppDirs) -> PathBuf {
@@ -53,6 +65,7 @@ pub fn valid_key(key: &str) -> bool {
 /// from its own sources, and replacing them would not add timings. A failed
 /// request is an error so the caller can fall back without caching a negative
 /// answer that the next attempt could correct.
+#[cfg(feature = "spicy-lyrics")]
 pub async fn fetch(http: &reqwest::Client, track_id: &str, key: &str) -> Result<Option<Lyrics>> {
     if !valid_key(key) || track_id.is_empty() {
         return Ok(None);
@@ -82,7 +95,16 @@ pub async fn fetch(http: &reqwest::Client, track_id: &str, key: &str) -> Result<
     Ok(parse(&body))
 }
 
+/// No provider in this build, so there is never a word-level answer. The key
+/// path and its checks above still work, so Settings can show and remove a key
+/// saved by a build that had the view; nothing is requested with it.
+#[cfg(not(feature = "spicy-lyrics"))]
+pub async fn fetch(_: &reqwest::Client, _: &str, _: &str) -> Result<Option<Lyrics>> {
+    Ok(None)
+}
+
 /// Reads a `GET /v1/lyrics/{id}` answer. Public for tests.
+#[cfg(feature = "spicy-lyrics")]
 pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
     let body = json.get("Body")?;
     if body.get("Type")?.as_str()? != "Syllable" {
@@ -163,6 +185,7 @@ pub fn parse(json: &serde_json::Value) -> Option<Lyrics> {
 }
 
 /// The API's times are seconds with a fraction; our model uses milliseconds.
+#[cfg(feature = "spicy-lyrics")]
 fn seconds_ms(value: Option<&serde_json::Value>) -> Option<u32> {
     let seconds = value?.as_f64()?;
     if !seconds.is_finite() || seconds < 0.0 {
@@ -175,6 +198,7 @@ fn seconds_ms(value: Option<&serde_json::Value>) -> Option<u32> {
 /// The provider is always named. Community syncs also credit the uploader and
 /// the maker; commercial sources have no such fields, and must not show empty
 /// credits.
+#[cfg(feature = "spicy-lyrics")]
 fn attribution(body: &serde_json::Value) -> Option<Attribution> {
     let source = body.get("source").and_then(|value| value.as_str())?;
     let (provider, url) = match source {
@@ -209,7 +233,7 @@ fn attribution(body: &serde_json::Value) -> Option<Attribution> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "spicy-lyrics"))]
 mod tests {
     use super::*;
 
