@@ -177,7 +177,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     cover(app, ui, palette, art_url.as_deref(), album_id.as_deref());
     ui.add_space(16.0);
     song_heading(app, ui, palette, &title, &artists, &subtitle, &uri);
-    if !is_episode && app.settings.spicy_now_playing {
+    if !is_episode && crate::spicy::AVAILABLE && app.settings.spicy_now_playing {
         ui.add_space(22.0);
         super::spicy_lyrics::now_playing(app, ui, palette);
     }

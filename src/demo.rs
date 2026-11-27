@@ -2543,6 +2543,7 @@ mod tests {
 
     /// Lucid pages without artwork (Home, Search) leave the playing song's
     /// backdrop alone instead of clearing and re-blurring it every frame.
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_home_keeps_the_backdrop_it_is_showing() {
         let (ctx, mut app) = accessible_app("lucid-home-backdrop");
@@ -2791,6 +2792,7 @@ mod tests {
 
     /// The Lucid Now Playing column is a live client: its title, artist,
     /// heart and queue controls act, not only draw.
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_now_playing_links_and_controls_act() {
         use egui::accesskit::{Action as AccessibleAction, Role};
@@ -2899,6 +2901,7 @@ mod tests {
     /// Lucid takes the viewed page's cover into its palette, so the columns,
     /// the search field and both bars follow that cover.
     #[cfg(feature = "demo")]
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_palette_follows_the_page_cover() {
         let (ctx, mut app) = accessible_app("lucid-page-tint");
@@ -2914,7 +2917,7 @@ mod tests {
             |ui| app.frame_ui(ui),
         );
         output.textures_delta.clear();
-        let plain = crate::theme::lucid::palette(true);
+        let plain = crate::lucid::palette(true);
         assert_ne!(app.palette.panel, plain.panel, "the cover casts the panel");
         assert!(
             app.palette.panel.b() > app.palette.panel.g(),
@@ -2927,6 +2930,7 @@ mod tests {
     /// the cards are neutral near-blacks, and the border that separates them
     /// is drawn more firmly than over the cover.
     #[cfg(feature = "demo")]
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_clean_background_drops_the_green_cast() {
         let (ctx, mut app) = accessible_app("lucid-clean-background");
@@ -2942,7 +2946,7 @@ mod tests {
             |ui| app.frame_ui(ui),
         );
         output.textures_delta.clear();
-        assert_eq!(app.palette, crate::theme::lucid::clean_palette());
+        assert_eq!(app.palette, crate::lucid::clean_palette());
         for (name, colour) in [
             ("window", app.palette.window),
             ("panel", app.palette.panel),
@@ -2962,6 +2966,7 @@ mod tests {
     /// Turning the panels' cover colours off leaves Lucid on its own seed and
     /// stops the bars taking the album's colour.
     #[cfg(feature = "demo")]
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_cover_colours_can_be_switched_off() {
         let (ctx, mut app) = accessible_app("lucid-no-cover-colours");
@@ -2978,12 +2983,13 @@ mod tests {
             |ui| app.frame_ui(ui),
         );
         output.textures_delta.clear();
-        assert_eq!(app.palette.panel, crate::theme::lucid::palette(true).panel);
+        assert_eq!(app.palette.panel, crate::lucid::palette(true).panel);
         assert!(app.now_playing_tint().is_none(), "the bars keep the theme");
     }
 
     /// and a way into the full view.
     #[cfg(feature = "demo")]
+    #[cfg(feature = "spicy-lyrics")]
     #[test]
     fn now_playing_carries_a_compact_spicy_lyrics_block() {
         use egui::accesskit::{Action as AccessibleAction, Role};
@@ -3192,6 +3198,7 @@ mod tests {
     /// asked for the card's height alone, which counts the gap under it and
     /// its hairline too, so the card kept 54 points of content for a 64 point
     /// transport and clipped the play disc at the top.
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_player_card_holds_its_whole_transport() {
         let (ctx, mut app) = accessible_app("lucid-player-card-fits");
@@ -3280,6 +3287,7 @@ mod tests {
     /// Leaving Lucid and returning restores the rail, the floating column
     /// width and the light or dark appearance, rather than keeping a mix of
     /// the two theme's geometry.
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_theme_round_trip_restores_its_geometry() {
         let (ctx, mut app) = accessible_app("lucid-round-trip");
@@ -10176,6 +10184,7 @@ mod tests {
     /// active line it sits: the depth of field is carried by its opacity, not
     /// by repeated glyphs that would read as a halo and multiply the draws.
     #[cfg(feature = "demo")]
+    #[cfg(feature = "spicy-lyrics")]
     #[test]
     fn an_inactive_lyric_line_is_drawn_once_per_word() {
         let (ctx, mut app) = accessible_app("spicy-line-draws");

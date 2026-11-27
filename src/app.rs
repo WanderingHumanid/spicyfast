@@ -4591,7 +4591,8 @@ impl App {
                 duration_ms: now.duration_ms,
             },
             local_file,
-            word_sync: self.settings.word_sync == crate::settings::WordSyncChoice::SpicyLyrics,
+            word_sync: crate::spicy::AVAILABLE
+                && self.settings.word_sync == crate::settings::WordSyncChoice::SpicyLyrics,
         })));
     }
 
@@ -5732,7 +5733,7 @@ impl App {
             // app's plain Light and Dark are only the fallback for other
             // themes and for Lucid while no cover colour has arrived.
             if self.settings.theme == ThemeChoice::Lucid {
-                crate::theme::lucid::palette(dark)
+                crate::lucid::palette(dark)
             } else if dark {
                 Palette::dark()
             } else {
@@ -5743,7 +5744,7 @@ impl App {
         // derives, so the search bar, the columns and both bars follow the
         // cover instead of keeping the theme's green seed.
         let palette = match self.lucid_cover_tint() {
-            Some(tint) => crate::theme::lucid::palette_from_tint(dark, tint),
+            Some(tint) => crate::lucid::palette_from_tint(dark, tint),
             None => base,
         };
         if self.applied_dark != Some(dark) || self.palette != palette {
@@ -13660,16 +13661,21 @@ impl App {
                 }
             }
             Action::ToggleSpicyLyrics => {
-                self.leave_lyrics_fullscreen(ctx);
-                self.spicy_lyrics = !self.spicy_lyrics;
-                if self.spicy_lyrics {
-                    self.show_queue_panel = false;
-                    self.show_lyrics_panel = false;
-                    self.show_friends_panel = false;
-                    self.show_now_playing_panel = false;
-                    self.lyrics_following = true;
-                    self.lyrics_line_shown = None;
-                    self.request_lyrics();
+                // A build without the view draws no button for it, and a
+                // settings file that still asked for it leaves no column
+                // behind.
+                if crate::spicy::AVAILABLE {
+                    self.leave_lyrics_fullscreen(ctx);
+                    self.spicy_lyrics = !self.spicy_lyrics;
+                    if self.spicy_lyrics {
+                        self.show_queue_panel = false;
+                        self.show_lyrics_panel = false;
+                        self.show_friends_panel = false;
+                        self.show_now_playing_panel = false;
+                        self.lyrics_following = true;
+                        self.lyrics_line_shown = None;
+                        self.request_lyrics();
+                    }
                 }
             }
             Action::ToggleFriendsPanel => {
@@ -13757,7 +13763,7 @@ impl App {
             }
             Action::SaveWordSyncKey(key) => {
                 let key = key.trim().to_string();
-                let path = crate::word_sync::key_path(&self.dirs);
+                let path = crate::spicy::word_sync::key_path(&self.dirs);
                 self.files.write(
                     &path,
                     key.as_bytes().to_vec(),
@@ -17407,6 +17413,7 @@ mod tests {
 
     /// Spicy Lyrics opens a right column first; only its expand action goes
     /// full screen, and leaving full screen returns to the column.
+    #[cfg(feature = "spicy-lyrics")]
     #[test]
     fn spicy_lyrics_opens_a_column_before_it_goes_fullscreen() {
         let mut app = headless_app();
@@ -17431,6 +17438,22 @@ mod tests {
         app.apply(Action::ToggleQueuePanel, &ctx);
         assert!(app.show_queue_panel);
         assert!(!app.spicy_lyrics, "the queue takes the right column");
+    }
+
+    /// A build without the view draws no button for it and refuses the
+    /// action, so no settings file can leave an empty column behind.
+    #[cfg(not(feature = "spicy-lyrics"))]
+    #[test]
+    fn a_build_without_spicy_lyrics_refuses_to_open_it() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        app.apply(Action::ToggleSpicyLyrics, &ctx);
+        assert!(!app.spicy_lyrics, "the action does nothing");
+        app.spicy_lyrics = true;
+        assert!(
+            !crate::spicy::enabled(&app),
+            "the view never takes the column"
+        );
     }
 
     /// Entering fullscreen never leaves both side panels open: the
@@ -25614,7 +25637,7 @@ mod tests {
                 // desktop, so its colours match whichever one is showing.
                 assert_eq!(
                     app.palette,
-                    theme::lucid::palette(ctx.theme() == egui::Theme::Dark)
+                    crate::lucid::palette(ctx.theme() == egui::Theme::Dark)
                 );
             } else if choice != ThemeChoice::System {
                 assert_eq!(app.palette.dark, choice == ThemeChoice::Dark);

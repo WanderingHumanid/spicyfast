@@ -1253,7 +1253,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         RowText::new(api_key.clone(), api_key_detail),
         RowText::new(get_key.clone(), ""),
     ];
-    if section_matches(&needle, &lyrics_section, &lyrics_rows) {
+    if crate::spicy::AVAILABLE && section_matches(&needle, &lyrics_section, &lyrics_rows) {
         any_visible = true;
         section(ui, &palette, &skin, &lyrics_section, |ui| {
             filtered_row(
@@ -1282,12 +1282,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &lyrics_section,
                 &lyrics_rows[1],
                 |ui| {
-                    let saved = *app
-                        .word_sync_key_saved
-                        .get_or_insert_with(|| crate::word_sync::load_key(&app.dirs).is_some());
+                    let saved = *app.word_sync_key_saved.get_or_insert_with(|| {
+                        crate::spicy::word_sync::load_key(&app.dirs).is_some()
+                    });
                     // The control area lays out right-to-left, so Save is
                     // added first to sit at the field's right.
-                    let ready = crate::word_sync::valid_key(&app.word_sync_key_input);
+                    let ready = crate::spicy::word_sync::valid_key(&app.word_sync_key_input);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let save = ui
@@ -1340,8 +1340,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &lyrics_rows[2],
                 |ui| {
                     if theme::pill_button(ui, &palette, &get_key, false).clicked() {
-                        app.actions
-                            .push(Action::OpenUrl(crate::word_sync::DEVELOPERS_URL.into()));
+                        app.actions.push(Action::OpenUrl(
+                            crate::spicy::word_sync::DEVELOPERS_URL.into(),
+                        ));
                     }
                 },
             );
@@ -1510,7 +1511,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             .selected_text(selected.as_ref())
                             .width(200.0_f32.min(ui.available_width()))
                             .show_ui(ui, |ui| {
-                                for choice in ThemeChoice::ALL {
+                                for choice in ThemeChoice::ALL
+                                    .into_iter()
+                                    .filter(|choice| choice.available())
+                                {
                                     if ui
                                         .selectable_label(
                                             app.settings.custom_theme.is_none()
@@ -1975,7 +1979,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         RowText::new(spicy_glow.clone(), spicy_glow_detail),
         RowText::new(spicy_backdrop.clone(), spicy_backdrop_detail),
     ];
-    if section_matches(&needle, &spicy_section, &spicy_rows) {
+    if crate::spicy::AVAILABLE && section_matches(&needle, &spicy_section, &spicy_rows) {
         any_visible = true;
         section(ui, &palette, &skin, &spicy_section, |ui| {
             filtered_row(
@@ -2891,7 +2895,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ];
     if section_matches(&needle, &updates, &update_rows) {
         any_visible = true;
-        section(ui, &palette, &updates, |ui| {
+        section(ui, &palette, &skin, &updates, |ui| {
             filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
                 if widgets::switch(
                     ui,

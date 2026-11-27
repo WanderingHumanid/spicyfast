@@ -11,7 +11,11 @@ pub mod home;
 mod keys;
 pub mod library;
 pub mod login;
-mod lucid;
+// Lucid and Spicy Lyrics live in their own top-level modules, behind Cargo
+// features. These aliases keep their names here, so a view reaches them as
+// `super::lucid` or `super::spicy_lyrics` without knowing where they live.
+pub(crate) use crate::lucid;
+pub(crate) use crate::spicy as spicy_lyrics;
 mod lyrics;
 pub mod new_releases;
 mod now_playing;
@@ -25,7 +29,6 @@ pub mod show;
 pub mod sidebar;
 pub mod skin_cards;
 mod soloist;
-mod spicy_lyrics;
 pub mod topbar;
 mod update;
 pub mod widgets;
@@ -106,7 +109,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     player_bar::show(app, ui);
     if app.lyrics_fullscreen.is_some() {
-        if app.spicy_lyrics {
+        if spicy_lyrics::enabled(app) {
             spicy_lyrics::fullscreen(app, ui);
         } else {
             lyrics::fullscreen(app, ui);
@@ -127,7 +130,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if app.show_now_playing_panel {
             now_playing::side_panel(app, ui);
         }
-        if app.spicy_lyrics {
+        if spicy_lyrics::enabled(app) {
             spicy_lyrics::side_panel(app, ui);
         }
         central(app, ui);
@@ -180,7 +183,7 @@ fn keep_room_for_panels(app: &App, ctx: &Context) {
                 || app.show_lyrics_panel
                 || app.show_friends_panel
                 || app.show_now_playing_panel
-                || app.spicy_lyrics),
+                || spicy_lyrics::enabled(app)),
     )
     .round();
     let id = Id::new("main-min-width");

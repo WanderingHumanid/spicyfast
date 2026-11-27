@@ -1126,19 +1126,20 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     }
     // Spicy Lyrics takes the page's place, as its lyrics view does in the
     // official client.
-    if theme::icon_button(
-        ui,
-        Icon::Sparkles,
-        18.0,
-        if app.spicy_lyrics {
-            palette.accent
-        } else {
-            palette.secondary
-        },
-        palette.text,
-        &gettext(app.locale, "Spicy Lyrics"),
-    )
-    .clicked()
+    if crate::spicy::AVAILABLE
+        && theme::icon_button(
+            ui,
+            Icon::Sparkles,
+            18.0,
+            if app.spicy_lyrics {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            palette.text,
+            &gettext(app.locale, "Spicy Lyrics"),
+        )
+        .clicked()
     {
         app.actions.push(Action::ToggleSpicyLyrics);
     }

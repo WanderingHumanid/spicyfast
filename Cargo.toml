@@ -275,11 +275,20 @@ tokio = { version = "1", features = ["test-util"] }
 winresource = "0.1"
 
 [features]
-default = ["milkdrop", "soloist-native-audio"]
+default = ["lucid", "milkdrop", "soloist-native-audio", "spicy-lyrics"]
 # Process-only Soloist audio: Mac EQ and visualizers, Windows visualizers.
 soloist-native-audio = ["dep:cc"]
 # Keep the existing maintainer preview command working.
 soloist-preview = ["soloist-native-audio"]
+# Lucid, the Spicetify theme by Sachu: its tonal palette (src/lucid/palette.rs)
+# and the floating chrome it paints (src/lucid/chrome.rs), behind one flag.
+# `--no-default-features` leaves it out and the app keeps its own Light or
+# Dark, including for a settings file that still says Lucid.
+lucid = []
+# Spicy Lyrics: the animated view (src/spicy/view.rs) and the word-level
+# provider it asks for timings (src/spicy/word_sync.rs). Left out, the Lyrics
+# panel keeps its line-level view and nothing reaches the catalogue.
+spicy-lyrics = []
 # Sample data and screenshot flags; never part of a release build.
 demo = []
 # MilkDrop, through libprojectM: a C++ library that CMake builds into the

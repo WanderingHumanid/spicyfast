@@ -233,6 +233,16 @@ impl<'de> Deserialize<'de> for LanguageChoice {
 impl ThemeChoice {
     pub const ALL: [ThemeChoice; 4] = [Self::System, Self::Light, Self::Dark, Self::Lucid];
 
+    /// Whether this build carries the theme. Lucid is a Cargo feature, so a
+    /// build without it offers only the themes it can draw, while a saved
+    /// choice of Lucid still opens in the default palette.
+    pub fn available(self) -> bool {
+        match self {
+            Self::Lucid => crate::lucid::AVAILABLE,
+            Self::System | Self::Light | Self::Dark => true,
+        }
+    }
+
     pub fn label(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
         use crate::i18n::{gettext, pgettext};
         match self {
@@ -725,9 +735,9 @@ impl Settings {
             // The clean background has no artwork and no cover colour, and its
             // near-black surfaces carry no trace of the seed.
             if self.lucid_background == LucidBackground::Dark {
-                return Some(crate::theme::lucid::clean_palette());
+                return Some(crate::lucid::clean_palette());
             }
-            return Some(crate::theme::lucid::palette(dark));
+            return Some(crate::lucid::palette(dark));
         }
         if let Some(palette) = self.fixed_palette() {
             return Some(palette);
@@ -1187,6 +1197,7 @@ mod tests {
 
     /// Lucid is a built-in choice that keeps following the desktop's
     /// appearance, with a palette for each.
+    #[cfg(feature = "lucid")]
     #[test]
     fn lucid_is_offered_and_follows_the_desktop() {
         use super::{LucidBackground, ThemeChoice};
@@ -1201,8 +1212,8 @@ mod tests {
         let dark = settings.cached_palette(true).unwrap();
         let light = settings.cached_palette(false).unwrap();
         assert!(dark.dark && !light.dark);
-        assert_eq!(dark, crate::theme::lucid::palette(true));
-        assert_eq!(light, crate::theme::lucid::palette(false));
+        assert_eq!(dark, crate::lucid::palette(true));
+        assert_eq!(light, crate::lucid::palette(false));
 
         // The clean background is dark whatever the desktop is doing, and it
         // leaves the seed's green out of its surfaces.
@@ -1210,12 +1221,36 @@ mod tests {
         clean.lucid_background = LucidBackground::Dark;
         assert_eq!(
             clean.cached_palette(true),
-            Some(crate::theme::lucid::clean_palette())
+            Some(crate::lucid::clean_palette())
         );
         assert_eq!(
             clean.cached_palette(false),
-            Some(crate::theme::lucid::clean_palette()),
+            Some(crate::lucid::clean_palette()),
             "the clean background never turns light"
+        );
+    }
+
+    /// The picker offers exactly the themes this build can draw: Lucid only
+    /// while its feature is compiled in, while a saved choice of Lucid still
+    /// opens in the default palette instead of failing.
+    #[test]
+    fn only_themes_this_build_can_draw_are_offered() {
+        use super::ThemeChoice;
+        assert_eq!(ThemeChoice::Lucid.available(), crate::lucid::AVAILABLE);
+        for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
+            assert!(choice.available());
+        }
+        let offered = ThemeChoice::ALL
+            .into_iter()
+            .filter(|choice| choice.available())
+            .count();
+        assert_eq!(offered, 3 + usize::from(crate::lucid::AVAILABLE));
+        let saved: Settings =
+            serde_json::from_value(serde_json::json!({"theme": "lucid"})).unwrap();
+        assert_eq!(saved.theme, ThemeChoice::Lucid);
+        assert!(
+            saved.cached_palette(true).is_some(),
+            "a saved Lucid choice still resolves to a palette"
         );
     }
 

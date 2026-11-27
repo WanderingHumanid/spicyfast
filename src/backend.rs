@@ -4782,7 +4782,7 @@ impl Worker {
         let waker = self.waker.clone();
         let cache_dir = self.dirs.lyrics_cache_dir();
         let engine = self.engine.clone();
-        let key_path = crate::word_sync::key_path(&self.dirs);
+        let key_path = crate::spicy::word_sync::key_path(&self.dirs);
         let track_id = request
             .uri
             .strip_prefix("spotify:track:")
@@ -4793,7 +4793,7 @@ impl Worker {
             // switched on. Its miss falls through to the ordinary sources.
             let key = track_id
                 .as_ref()
-                .and_then(|_| crate::word_sync::load_key_at(&key_path));
+                .and_then(|_| crate::spicy::word_sync::load_key_at(&key_path));
             let word = match (&http, key.as_deref(), track_id.as_deref()) {
                 (Ok(http), Some(key), Some(id)) => {
                     crate::lyrics::word_sync(
