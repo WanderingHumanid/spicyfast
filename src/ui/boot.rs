@@ -1,13 +1,14 @@
 //! The opening screen: SPOTIFAST assembled out of ASCII noise, then dissolved
 //! into Home.
 //!
-//! The app itself is painted underneath from the first frame, so the intro
-//! only has to get out of the way once Home has something to show. It starts
-//! when the signed-in app first appears (after sign-in, or at launch for
-//! someone already signed in), plays once per run, and can be skipped with a
-//! click, Esc or Space once it has had a moment to be seen. Reduced motion
-//! and demo screenshots skip it entirely: the latter land their scripted
-//! clicks on the real page, not on this overlay.
+//! Whatever is underneath (the sign-in card while a saved sign-in connects,
+//! Soloist verifying, then the app itself) is painted from the first frame,
+//! so the intro only has to get out of the way once Home has something to
+//! show. It starts with the first loading state instead of after it, plays
+//! once per run, and can be skipped with a click, Esc or Space once it has
+//! had a moment to be seen. Reduced motion and demo screenshots skip it
+//! entirely: the latter land their scripted clicks on the real page, not on
+//! this overlay.
 
 use egui::{Align2, Color32, FontFamily, FontId, Rect, vec2};
 
@@ -155,6 +156,14 @@ fn with_alpha(color: Color32, scale: f32) -> Color32 {
     )
 }
 
+/// Whether the intro has started and not yet finished, so a view that
+/// stopped being a loading state keeps calling [`overlay`] until the
+/// dissolve it owes the next screen is done.
+pub fn active(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<Boot>(boot_id()))
+        .is_some_and(|boot| !boot.done)
+}
+
 /// Paints the intro over the window while it runs; a no-op once it is done.
 pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -184,7 +193,18 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
     let dt = (now - boot.prev).clamp(0.0, 0.1);
     boot.prev = now;
     boot.peak_awaiting = boot.peak_awaiting.max(app.home.awaiting);
-    let ready = (app.home.requested && app.home.awaiting == 0) || !app.network_reachable;
+    // Settled signed out (no saved sign-in, or it was refused): nothing is
+    // coming, so the sign-in card may take over at MIN_SHOW instead of
+    // waiting out the cap behind the intro.
+    let settled_out = !app.is_connected()
+        && !matches!(
+            app.auth,
+            crate::backend::AuthStatus::Connecting
+                | crate::backend::AuthStatus::Starting
+                | crate::backend::AuthStatus::WaitingForBrowser { .. }
+        );
+    let ready =
+        (app.home.requested && app.home.awaiting == 0) || !app.network_reachable || settled_out;
     let screen = ui.max_rect();
 
     // A press anywhere, Esc or Space ends the wait, once the sign-in click
@@ -222,6 +242,10 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
     let locale = app.locale;
     let requested = app.home.requested;
     let awaiting = app.home.awaiting;
+    let waiting_browser = matches!(
+        app.auth,
+        crate::backend::AuthStatus::WaitingForBrowser { .. }
+    );
     let state = boot;
     egui::Area::new(boot_id().with("surface"))
         .order(egui::Order::Foreground)
@@ -239,6 +263,7 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
                     exit_e,
                     requested,
                     awaiting,
+                    waiting_browser,
                 },
             );
         });
@@ -255,6 +280,7 @@ struct IntroView<'a> {
     exit_e: f64,
     requested: bool,
     awaiting: usize,
+    waiting_browser: bool,
 }
 
 fn paint(painter: &egui::Painter, screen: Rect, view: &IntroView<'_>) {
@@ -266,6 +292,7 @@ fn paint(painter: &egui::Painter, screen: Rect, view: &IntroView<'_>) {
         exit_e,
         requested,
         awaiting,
+        waiting_browser,
     } = *view;
     let overall = (1.0 - ease_in_out(exit_e)) as f32;
     // The window's own colour, fading out over the Home already underneath.
@@ -339,6 +366,8 @@ fn paint(painter: &egui::Painter, screen: Rect, view: &IntroView<'_>) {
     // of the same characters.
     let stage = if exit_e > 0.0 || (requested && awaiting == 0) {
         gettext(locale, "Ready").into_owned()
+    } else if waiting_browser {
+        gettext(locale, "Waiting for Spotify in your browser…").into_owned()
     } else if !requested {
         gettext(locale, "Connecting to Spotify…").into_owned()
     } else {
@@ -413,8 +442,14 @@ fn paint_rain(
             let ch =
                 RAMP[1 + (hash(col, y as u32, tick + k * 31) as usize % (RAMP.len() - 1))] as char;
             let shade = (1.0 - k as f32 / 4.0) * (1.0 - (y / rows.max(1.0)) as f32 * 0.5);
+            let at = screen.min + vec2(col as f32 * cell_w, y as f32 * cell_h);
+            // A character half off the edge would only be cropped there;
+            // leave it unpainted so nothing on screen is cut off.
+            if at.x + cell_w > screen.max.x || at.y + cell_h > screen.max.y {
+                continue;
+            }
             painter.text(
-                screen.min + vec2(col as f32 * cell_w, y as f32 * cell_h),
+                at,
                 Align2::LEFT_TOP,
                 ch.to_string(),
                 font.clone(),
@@ -552,6 +587,65 @@ mod tests {
         // overlay is done and paints nothing.
         assert_eq!(shapes_at(3.0), 0);
         assert_eq!(shapes_at(4.0), 0, "and stays done for the rest of the run");
+    }
+
+    /// The intro already covers the connecting screen, and when the sign-in
+    /// settles back to signed out it dissolves into the card at MIN_SHOW
+    /// rather than holding the screen to the cap.
+    #[cfg(not(feature = "demo"))]
+    #[test]
+    fn the_intro_covers_connecting_then_yields_to_sign_in() {
+        use crate::{
+            app::AppOptions,
+            backend::{AuthStatus, Waker},
+            paths::AppDirs,
+            settings::Settings,
+        };
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let root =
+            std::env::temp_dir().join(format!("spotifast-boot-connecting-{}", std::process::id()));
+        let mut app = App::new(
+            &Waker::default(),
+            AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            Settings::default(),
+            AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        );
+        // A fresh app is Starting: connecting, with Home not yet asked for.
+        assert!(matches!(app.auth, AuthStatus::Starting));
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0));
+        let shapes_at = |t: f64, app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| overlay(app, ui),
+            );
+            let count = output.shapes.len();
+            output.textures_delta.clear();
+            count
+        };
+        assert!(shapes_at(0.0, &mut app) > 0, "paints over connecting");
+        assert!(active(&ctx), "and reports itself running");
+        assert!(shapes_at(0.8, &mut app) > 0, "still connecting, still up");
+
+        // The sign-in settles signed out: the card takes over at MIN_SHOW.
+        app.auth = AuthStatus::SignedOut;
+        assert!(shapes_at(1.5, &mut app) > 0, "dissolving, not vanished");
+        assert_eq!(shapes_at(2.5, &mut app), 0, "gone well before the cap");
+        assert!(!active(&ctx), "and no longer running");
     }
 
     #[test]
