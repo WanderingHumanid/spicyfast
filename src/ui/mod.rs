@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 pub mod artist;
+mod boot;
 pub mod collection;
 pub(crate) mod devices;
 mod dialogs;
@@ -143,6 +144,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     widgets::drag_ghost(ctx, &app.palette, app.locale);
     toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
     caption_buttons(ui, &app.palette, app.locale);
+    // The opening once per run, over the page already painted beneath it.
+    boot::overlay(app, ui);
     fastframe_titlebar::resize(ui);
 }
 
