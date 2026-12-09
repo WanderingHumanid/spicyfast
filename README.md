@@ -60,7 +60,7 @@ after the table.
 To build this variant from source:
 
 ```sh
-git clone https://github.com/WanderingHumanid/spotifast.git
+git clone https://github.com/WanderingHumanid/spicyfast.git
 cd spotifast
 git checkout personal_tastes
 cargo run --release
@@ -83,7 +83,7 @@ What did not change:
 - Existing settings keep working. The fork's are additive fields with
   defaults (the theme choice gaining Lucid, `word_sync`, and the Lucid and
   Spicy Lyrics options), in the same files.
-- Bugs in the changes above belong on [this fork](https://github.com/WanderingHumanid/spotifast/issues);
+- Bugs in the changes above belong on [this fork](https://github.com/WanderingHumanid/spicyfast/issues);
   bugs in upstream Spotifast belong [upstream](https://github.com/crmne/spotifast/issues).
 
 ![Spotifast Home with the playlist library, recommendations, queue, and player visible](docs/screenshot.png)
