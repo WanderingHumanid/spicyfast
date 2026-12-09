@@ -197,7 +197,7 @@ pub fn backdrop(app: &mut App, ui: &Ui) {
             // Lucid crops the cover with `background-size: cover` and runs it
             // through `blur(32px) saturate(1.5) brightness(0.4)`: the art is
             // always full-bleed, never stretched, and dark enough for text.
-            let [width, height] = texture.size();
+            let [width, height] = texture.resolution();
             let uv = cover_uv(vec2(width as f32, height as f32), rect.size());
             painter.image(texture.id(), rect, uv, Color32::from_gray(102));
         }
@@ -244,7 +244,7 @@ pub fn under_main_view(app: &mut App, ui: &Ui, page: Rect) {
         return;
     };
     let rect = Rect::from_min_size(page.min, vec2(page.width(), height));
-    let [width, height] = texture.size();
+    let [width, height] = texture.resolution();
     let uv = cover_uv(vec2(width as f32, height as f32), rect.size());
     let painter = ui.painter().with_clip_rect(page.intersect(ui.clip_rect()));
     paint_bloom(

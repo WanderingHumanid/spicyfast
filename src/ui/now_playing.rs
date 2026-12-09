@@ -33,7 +33,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         app.settings.queue_width
     };
     let fit = super::yielding_panel(
-        ui.ctx(),
+        ui,
         PANEL_ID,
         theme::SIDE_PANEL_MIN_WIDTH..=460.0,
         remembered,
@@ -84,7 +84,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     });
     let width = response.response.rect.width();
     if (width - app.settings.queue_width).abs() > 1.0
-        && super::panel_width_chosen(ui.ctx(), PANEL_ID, &fit)
+        && super::panel_width_chosen(ui, PANEL_ID, &fit)
     {
         app.settings.queue_width = width;
         app.actions.push(Action::SettingsChanged);
@@ -112,7 +112,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
             );
             #[cfg(feature = "demo")]
             if ui.data_mut(|data| {
-                data.get_persisted::<bool>(egui::Id::new("demo-focus-close"))
+                data.get_persisted::<bool>(egui::Id::unique("demo-focus-close"))
                     .unwrap_or(false)
             }) {
                 close.request_focus();

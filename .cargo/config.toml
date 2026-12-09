@@ -10,5 +10,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # CMake's GNUInstallDirs installs to lib64 on RPM-based systems such as
 # Fedora. The toolchain file pins the install directory the crate reads.
 # Drop this once projectm-sys finds the library's actual install directory.
+#
+# fastframe-ui reorders right-to-left runs in its components' labels only
+# when told the egui fork (crmne/egui apps-0.38, see Cargo.toml) is in use.
 [env]
 CMAKE_TOOLCHAIN_FILE = { value = "packaging/cmake/linux-libdir.cmake", relative = true }
+FASTFRAME_EGUI_BIDI = "1"

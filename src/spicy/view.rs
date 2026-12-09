@@ -122,7 +122,7 @@ const PANEL_ID: &str = "spicy-lyrics-panel";
 pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     let palette = theme::Palette::dark();
     let fit = crate::ui::yielding_panel(
-        ui.ctx(),
+        ui,
         PANEL_ID,
         theme::SIDE_PANEL_MIN_WIDTH..=640.0,
         app.settings.lyrics_width,
@@ -167,7 +167,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
     });
     let width = response.response.rect.width();
     if (app.settings.lyrics_width - width).abs() > 1.0
-        && crate::ui::panel_width_chosen(ui.ctx(), PANEL_ID, &fit)
+        && crate::ui::panel_width_chosen(ui, PANEL_ID, &fit)
     {
         app.settings.lyrics_width = width;
         app.actions.push(Action::SettingsChanged);
@@ -900,7 +900,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     // are drawn at the size the column has room for.
     let size = (width * 0.052).clamp(14.5, 17.5);
     let gap = line_gap(width, lyrics.synced, word_synced).max(5.0);
-    let motion_id = egui::Id::new("spicy-now-playing-motion");
+    let motion_id = egui::Id::unique("spicy-now-playing-motion");
     let mut motion = ui
         .ctx()
         .data_mut(|data| data.remove_temp::<Motion>(motion_id))
@@ -1016,7 +1016,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
         }
         Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
     };
-    let motion_id = egui::Id::new("spicy-lyrics-motion");
+    let motion_id = egui::Id::unique("spicy-lyrics-motion");
     let mut motion = ui
         .ctx()
         .data_mut(|data| data.remove_temp::<Motion>(motion_id))
@@ -1743,7 +1743,11 @@ fn draw_line(
         Sense::hover(),
     );
     let rect = Rect::from_min_size(pos2(left, slot.top()), slot.size());
-    let response = ui.interact(rect, ui.id().with(("spicy-line", index)), Sense::click());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("spicy-line", index)),
+        Sense::click(),
+    );
     theme::focus_ring(ui, &response);
     let hovered = response.hovered();
     let painter = ui.painter().with_clip_rect(ui.clip_rect());
@@ -2045,7 +2049,7 @@ fn draw_plain_line(
     let rect = Rect::from_min_size(pos2(left, slot.top()), slot.size());
     let response = ui.interact(
         rect,
-        ui.id().with(("spicy-plain-line", line.at_ms)),
+        ui.scope_id().with(("spicy-plain-line", line.at_ms)),
         Sense::click(),
     );
     theme::focus_ring(ui, &response);
