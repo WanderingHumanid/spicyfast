@@ -60,6 +60,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         update::show(app, ctx);
         toasts(app, ctx, 20.0);
         caption_buttons(ui, &app.palette, app.locale);
+        // While a saved sign-in is connecting (or the browser sign-in is
+        // waiting), the ASCII opening already covers the card's spinner, so
+        // it is the first thing seen instead of the generic one. It keeps
+        // running until done, so settling back to the card dissolves too.
+        if connecting
+            || matches!(app.auth, AuthStatus::WaitingForBrowser { .. })
+            || boot::active(ctx)
+        {
+            boot::overlay(app, ui);
+        }
         fastframe_titlebar::resize(ui);
         return;
     }
@@ -68,6 +78,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         player_bar::end_tint_session(ctx);
         if soloist_view == crate::app::SoloistView::Loading {
             login::show(app, ui, true);
+            // Verifying Soloist is a loading screen too: the ASCII opening
+            // covers it and carries on into the app behind it.
+            boot::overlay(app, ui);
         } else {
             soloist::onboarding(app, ui);
         }
