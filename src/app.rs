@@ -1756,7 +1756,17 @@ impl App {
         // was an ordinary window: on Windows only fullscreen lyrics make the
         // frameless window full screen, and on Linux a compositor's would
         // come back with no title bar and nothing in the app to leave it
-        // (#1127).
+        // (#1127). The creator runs before the first pass, so the input
+        // cannot say yet whether eframe restored the window full screen;
+        // the commands below queue onto that pass instead, and asking a
+        // windowed window to leave full screen is a no-op. On Windows a
+        // remembered full-screen mode is that leftover itself (only
+        // fullscreen lyrics fullscreen the window, and entering them from
+        // a leftover would record it again), so it opens windowed instead:
+        // nothing in the app could ever leave it otherwise. Demo windows
+        // take the builder's geometry (a capture asks for full screen
+        // itself) and eframe does not persist theirs, so there is no
+        // restored full screen to undo.
         let lyrics_left = self.session_lyrics_fullscreen_from.take();
         if self.settings.winamp_window {
             // The mini player sizes itself; the big window's geometry
@@ -1772,15 +1782,14 @@ impl App {
             }
             return;
         }
-        let restored_full_screen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-        let lyrics_left = lyrics_left.or_else(|| {
-            (STARTS_WINDOWED && restored_full_screen).then(crate::settings::WindowMode::default)
-        });
-        if let Some(mode) = lyrics_left
-            && restored_full_screen
+        let lyrics_left =
+            lyrics_left.or_else(|| STARTS_WINDOWED.then(crate::settings::WindowMode::default));
+        if !cfg!(feature = "demo")
+            && let Some(mode) = lyrics_left
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(mode.fullscreen));
-            if mode.maximized {
+            let fullscreen = mode.fullscreen && !cfg!(windows);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            if mode.maximized && !fullscreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
         }
@@ -14394,10 +14403,17 @@ impl App {
             }
             Action::SetLyricsFullscreen(fullscreen) => {
                 if fullscreen && self.lyrics_fullscreen.is_none() {
-                    self.lyrics_fullscreen =
-                        Some(self.lyrics_fullscreen_restoring.take().unwrap_or_else(|| {
+                    // On Windows only fullscreen lyrics fullscreen the
+                    // window, so a window already full screen here is a
+                    // leftover of them (see `attach`): leaving must open
+                    // it windowed, not return to the leftover, and the
+                    // session must not record the leftover as the mode
+                    // the lyrics came from.
+                    let was_fullscreen =
+                        self.lyrics_fullscreen_restoring.take().unwrap_or_else(|| {
                             ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
-                        }));
+                        }) && !cfg!(windows);
+                    self.lyrics_fullscreen = Some(was_fullscreen);
                     #[cfg(windows)]
                     {
                         // Winit's undecorated maximized Windows client area is
@@ -21095,6 +21111,9 @@ mod tests {
     /// Closing the app in fullscreen lyrics leaves eframe to restore the
     /// window full screen without them, and on Windows nothing else could
     /// leave it. The next start returns it to the mode the lyrics came from.
+    /// `attach` runs in the app creator, before the first pass has told
+    /// egui anything about the window, so it cannot read that state back:
+    /// the commands must go out whether the input knows it or not.
     #[test]
     fn a_window_closed_in_fullscreen_lyrics_returns_to_its_previous_mode() {
         use crate::settings::WindowMode;
@@ -21122,34 +21141,46 @@ mod tests {
                 },
             ),
         ] {
-            let mut app = headless_app();
-            app.window_geometry.size = Some([1024.0, 768.0]);
-            app.session_lyrics_fullscreen_from = left;
+            // Demo windows take the builder's geometry. On Windows a
+            // remembered full-screen mode can only be the leftover itself,
+            // so it opens windowed like an ordinary window.
+            let expected = if cfg!(feature = "demo") {
+                Vec::new()
+            } else if cfg!(windows) && left == Some(full_screen) {
+                vec![Fullscreen(false)]
+            } else {
+                expected
+            };
+            for restored in [Some(true), None] {
+                let mut app = headless_app();
+                app.window_geometry.size = Some([1024.0, 768.0]);
+                app.session_lyrics_fullscreen_from = left;
 
-            let ctx = egui::Context::default();
-            let mut raw_input = egui::RawInput::default();
-            raw_input
-                .viewports
-                .entry(egui::ViewportId::ROOT)
-                .or_default()
-                .fullscreen = Some(true);
-            let mut output = ctx.run_ui(raw_input, |_ui| app.attach(&ctx));
-            output.textures_delta.clear();
-            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
-            let modes: Vec<_> = commands
-                .iter()
-                .filter(|command| matches!(command, Fullscreen(_) | Maximized(_)))
-                .cloned()
-                .collect();
-            assert_eq!(modes, expected, "{left:?}");
-            assert!(
-                !commands
+                let ctx = egui::Context::default();
+                let mut raw_input = egui::RawInput::default();
+                raw_input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .fullscreen = restored;
+                let mut output = ctx.run_ui(raw_input, |_ui| app.attach(&ctx));
+                output.textures_delta.clear();
+                let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+                let modes: Vec<_> = commands
                     .iter()
-                    .any(|command| matches!(command, InnerSize(_))),
-                "{left:?}: the size was the builder's, before the window existed"
-            );
-            assert_eq!(app.session_lyrics_fullscreen_from, None);
-            app.backend.shutdown();
+                    .filter(|command| matches!(command, Fullscreen(_) | Maximized(_)))
+                    .cloned()
+                    .collect();
+                assert_eq!(modes, expected, "{left:?} restored {restored:?}");
+                assert!(
+                    !commands
+                        .iter()
+                        .any(|command| matches!(command, InnerSize(_))),
+                    "{left:?}: the size was the builder's, before the window existed"
+                );
+                assert_eq!(app.session_lyrics_fullscreen_from, None);
+                app.backend.shutdown();
+            }
         }
     }
 
@@ -30045,12 +30076,15 @@ mod tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .fullscreen = Some(was_fullscreen);
+            // On Windows a full-screen window here can only be a leftover
+            // of fullscreen lyrics, so it is not a mode to return to.
+            let recorded = was_fullscreen && !cfg!(windows);
             let mut output = ctx.run_ui(input, |ui| {
                 app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
                 assert!(app.show_lyrics_panel);
-                assert_eq!(app.lyrics_fullscreen, Some(was_fullscreen));
+                assert_eq!(app.lyrics_fullscreen, Some(recorded));
                 app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
-                assert_eq!(app.lyrics_fullscreen, Some(was_fullscreen));
+                assert_eq!(app.lyrics_fullscreen, Some(recorded));
                 app.apply(Action::SetLyricsFullscreen(false), ui.ctx());
                 assert!(app.show_lyrics_panel);
                 assert_eq!(app.lyrics_fullscreen, None);
@@ -30067,7 +30101,7 @@ mod tests {
                     }
                 })
                 .collect();
-            assert_eq!(commands, vec![true, was_fullscreen]);
+            assert_eq!(commands, vec![true, recorded]);
         }
     }
 
@@ -30334,6 +30368,42 @@ mod tests {
                 .commands
                 .contains(&egui::ViewportCommand::Fullscreen(false))
         );
+    }
+
+    /// On Windows a window already full screen when fullscreen lyrics open
+    /// is a leftover of them, not a mode to return to: leaving the lyrics
+    /// opens it windowed instead of going back to the leftover.
+    #[cfg(windows)]
+    #[test]
+    fn leaving_fullscreen_lyrics_opened_from_a_leftover_fullscreen_opens_windowed() {
+        let mut app = headless_app();
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .fullscreen = Some(true);
+        let mut output = ctx.run_ui(input, |ui| {
+            app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            app.lyrics_fullscreen,
+            Some(false),
+            "the leftover is not recorded as the mode the lyrics came from"
+        );
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.apply(Action::SetLyricsFullscreen(false), ui.ctx());
+        });
+        output.textures_delta.clear();
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Fullscreen(false)),
+            "leaving opens the window instead of returning to full screen"
+        );
+        app.backend.shutdown();
     }
 
     fn headless_app() -> App {
