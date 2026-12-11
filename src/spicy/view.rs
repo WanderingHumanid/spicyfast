@@ -998,51 +998,63 @@ fn draw_interlude(
         if alpha == 0 {
             continue;
         }
-        // The same soft shadow the words get, as ring copies of the dot
-        // itself: reaching 90% white in total at the peak of its turn,
-        // blurred 4 to 10 points out, as the reference shadows its dots.
-        // Flat stacked discs would read as one bright blob instead.
+        // The glow the reference shadows its dots with, blurred 4 to 10
+        // points out and reaching 90% white at the centre at the peak of
+        // its turn. It is one radial gradient, not copies of the dot
+        // offset around it: a solid disc copied that way keeps its edge
+        // in every copy, so the shadow showed as a ring of overlapping
+        // petals instead of fading into the background.
         if glow > 0.02 && glow_on {
             let glow = glow.clamp(0.0, 1.0);
             let blur = 4.0 + 6.0 * glow;
-            let shadow_alpha = (glow * 0.9 * 255.0 * group / 16.0).round() as u8;
-            if shadow_alpha > 0 {
-                for ring in [1.0, 0.66] {
-                    let r = blur * ring;
-                    for offset in [
-                        vec2(-r, 0.0),
-                        vec2(r, 0.0),
-                        vec2(0.0, -r),
-                        vec2(0.0, r),
-                        vec2(
-                            -r * std::f32::consts::FRAC_1_SQRT_2,
-                            -r * std::f32::consts::FRAC_1_SQRT_2,
-                        ),
-                        vec2(
-                            r * std::f32::consts::FRAC_1_SQRT_2,
-                            r * std::f32::consts::FRAC_1_SQRT_2,
-                        ),
-                        vec2(
-                            -r * std::f32::consts::FRAC_1_SQRT_2,
-                            r * std::f32::consts::FRAC_1_SQRT_2,
-                        ),
-                        vec2(
-                            r * std::f32::consts::FRAC_1_SQRT_2,
-                            -r * std::f32::consts::FRAC_1_SQRT_2,
-                        ),
-                    ] {
-                        painter.circle_filled(
-                            pos2(x, y) + offset,
-                            radius * scale,
-                            with_alpha(text_color, shadow_alpha),
-                        );
-                    }
-                }
+            let peak = (glow * 0.9 * 255.0 * group).round() as u8;
+            if peak > 0 {
+                painter.add(egui::Shape::mesh(dot_glow_mesh(
+                    pos2(x, y),
+                    radius * scale,
+                    blur,
+                    text_color,
+                    peak,
+                )));
             }
         }
         painter.circle_filled(pos2(x, y), radius * scale, with_alpha(text_color, alpha));
     }
     rect
+}
+
+/// One interlude dot's glow: a disc of `dot_radius` around `centre`, its
+/// colour fading from `peak` at the middle through a quarter of that at
+/// the dot's own edge to nothing `blur` points past it. The dot itself is
+/// painted over the middle, so only the fading annulus past its edge shows.
+fn dot_glow_mesh(centre: Pos2, dot_radius: f32, blur: f32, color: Color32, peak: u8) -> egui::Mesh {
+    const SEGMENTS: usize = 24;
+    let mut mesh = egui::Mesh::default();
+    // Centre, the dot's edge, then the outer edge where the glow ends.
+    mesh.colored_vertex(centre, with_alpha(color, peak));
+    for ring in [dot_radius, dot_radius + blur] {
+        // The outer ring carries no colour at all: the triangles into it
+        // fade the last of the glow out instead of ending on an edge.
+        let alpha = if ring == dot_radius { peak / 4 } else { 0 };
+        for step in 0..SEGMENTS {
+            let angle = std::f32::consts::TAU * step as f32 / SEGMENTS as f32;
+            mesh.colored_vertex(
+                centre + vec2(angle.cos(), angle.sin()) * ring,
+                with_alpha(color, alpha),
+            );
+        }
+    }
+    for step in 0..SEGMENTS {
+        let next = (step + 1) % SEGMENTS;
+        let inner = (1 + step) as u32;
+        let inner_next = (1 + next) as u32;
+        mesh.add_triangle(0, inner, inner_next);
+        let outer = (1 + SEGMENTS + step) as u32;
+        let outer_next = (1 + SEGMENTS + next) as u32;
+        mesh.add_triangle(inner, outer, outer_next);
+        mesh.add_triangle(inner, outer_next, inner_next);
+    }
+    mesh
 }
 
 /// A centred lyrics notice, as Spicy shows one in place of the words: a quiet
@@ -3463,6 +3475,32 @@ mod tests {
         assert_eq!(second.1, third.0);
         assert!(third.1 < 16_000, "the dots finish before the vocal");
         assert_eq!(third.1, 16_000 - DOT_PRE_HIDDEN_MS - 50);
+    }
+
+    /// The glow is one gradient that ends on nothing, the same all round:
+    /// offset copies of the dot kept their edges, and read as petals.
+    #[test]
+    fn a_dot_glow_fades_to_nothing_at_its_outer_edge() {
+        let mesh = dot_glow_mesh(pos2(20.0, 20.0), 6.0, 10.0, Color32::WHITE, 230);
+        let centre = mesh.vertices[0];
+        assert_eq!(centre.color.a(), 230);
+        let inner: Vec<_> = mesh.vertices[1..=24].iter().collect();
+        assert!(
+            inner.iter().all(|vertex| vertex.color.a() == 57),
+            "every point of the dot's edge carries the same glow: {inner:?}"
+        );
+        let outer: Vec<_> = mesh.vertices[25..].iter().collect();
+        assert_eq!(outer.len(), 24);
+        assert!(
+            outer.iter().all(|vertex| vertex.color.a() == 0),
+            "the glow ends transparent, with no edge to show"
+        );
+        assert!(
+            outer
+                .iter()
+                .all(|vertex| (vertex.pos - pos2(20.0, 20.0)).length() > 15.9),
+            "and past the dot plus its blur"
+        );
     }
 
     /// A pause takes no room until the words reach it, and its row opens and
