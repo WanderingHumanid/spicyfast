@@ -25,7 +25,8 @@ pub const PAGE_PADDING: f32 = 24.0;
 /// Names where the words came from, at the end of the scroll. The Spicy
 /// Lyrics API requires this notice, so it is part of both lyrics views.
 pub fn lyrics_attribution(
-    app: &mut App,
+    actions: &mut Vec<crate::model::Action>,
+    locale: crate::i18n::Locale,
     ui: &mut Ui,
     attribution: &crate::lyrics::Attribution,
     size: f32,
@@ -36,12 +37,12 @@ pub fn lyrics_attribution(
         ui.spacing_mut().item_spacing.x = 4.0;
         let font = theme::regular(size);
         ui.label(
-            egui::RichText::new(gettext(app.locale, "Lyrics from"))
+            egui::RichText::new(gettext(locale, "Lyrics from"))
                 .font(font.clone())
                 .color(palette.secondary),
         );
         credit_link(
-            app,
+            actions,
             ui,
             &attribution.provider,
             attribution.provider_url.as_deref(),
@@ -50,12 +51,12 @@ pub fn lyrics_attribution(
         );
         if let Some(uploader) = &attribution.uploader {
             ui.label(
-                egui::RichText::new(gettext(app.locale, "Uploaded by"))
+                egui::RichText::new(gettext(locale, "Uploaded by"))
                     .font(font.clone())
                     .color(palette.secondary),
             );
             credit_link(
-                app,
+                actions,
                 ui,
                 &uploader.name,
                 uploader.url.as_deref(),
@@ -65,17 +66,24 @@ pub fn lyrics_attribution(
         }
         if let Some(maker) = &attribution.maker {
             ui.label(
-                egui::RichText::new(gettext(app.locale, "Made by"))
+                egui::RichText::new(gettext(locale, "Made by"))
                     .font(font.clone())
                     .color(palette.secondary),
             );
-            credit_link(app, ui, &maker.name, maker.url.as_deref(), font, palette);
+            credit_link(
+                actions,
+                ui,
+                &maker.name,
+                maker.url.as_deref(),
+                font,
+                palette,
+            );
         }
     });
 }
 
 fn credit_link(
-    app: &mut App,
+    actions: &mut Vec<crate::model::Action>,
     ui: &mut Ui,
     name: &str,
     url: Option<&str>,
@@ -101,7 +109,7 @@ fn credit_link(
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
     {
-        app.actions.push(Action::OpenUrl(url.to_string()));
+        actions.push(Action::OpenUrl(url.to_string()));
     }
 }
 

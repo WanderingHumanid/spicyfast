@@ -388,7 +388,14 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(LINE_GAP);
             }
             if let Some(attribution) = lyrics.attribution.as_ref() {
-                widgets::lyrics_attribution(app, ui, attribution, 11.0, &palette);
+                widgets::lyrics_attribution(
+                    &mut app.actions,
+                    app.locale,
+                    ui,
+                    attribution,
+                    11.0,
+                    &palette,
+                );
             }
             // Words without timing can only be followed by the clock: sit
             // at the part of the text the song is probably at.
@@ -1138,7 +1145,14 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(FULLSCREEN_LINE_GAP);
             }
             if let Some(attribution) = lyrics.attribution.as_ref() {
-                widgets::lyrics_attribution(app, ui, attribution, 12.0, &palette);
+                widgets::lyrics_attribution(
+                    &mut app.actions,
+                    app.locale,
+                    ui,
+                    attribution,
+                    12.0,
+                    &palette,
+                );
             }
             // Words without timing can only be followed by the clock: sit
             // at the part of the text the song is probably at.

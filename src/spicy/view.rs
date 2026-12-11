@@ -77,17 +77,138 @@ const LINE_REST_ALPHA: u8 = 89;
 const FILL_START: f32 = -0.20;
 const FILL_WIDTH: f32 = 1.20;
 const FILL_BAND: f32 = 0.20;
+/// A natural cubic spline through a handful of animation points, with its
+/// second derivatives solved once at compile time. The curves below are read
+/// several times per word per frame; solving the tridiagonal system on stack
+/// arrays here keeps that to a lookup, where the old per-call solve allocated
+/// seven vectors per reading.
+#[derive(Clone, Copy)]
+struct Spline {
+    points: [(f32, f32); 8],
+    second: [f32; 8],
+    len: usize,
+}
+
+impl Spline {
+    const fn new(points: &[(f32, f32)]) -> Self {
+        assert!(points.len() <= 8, "animation curves stay tiny");
+        let mut pts = [(0.0, 0.0); 8];
+        let mut i = 0;
+        while i < points.len() {
+            pts[i] = points[i];
+            i += 1;
+        }
+        let n = points.len();
+        let mut second = [0.0; 8];
+        if n > 2 {
+            // Interior unknowns M[1..n-1]: h[i-1] M[i-1] + 2(h[i-1]+h[i]) M[i]
+            // + h[i] M[i+1] = 6 * slope[i] - 6 * slope[i-1], endpoints zero.
+            let mut h = [0.0f32; 8];
+            let mut i = 0;
+            while i + 1 < n {
+                let step = pts[i + 1].0 - pts[i].0;
+                h[i] = if step > f32::EPSILON {
+                    step
+                } else {
+                    f32::EPSILON
+                };
+                i += 1;
+            }
+            let m = n - 2;
+            let mut lower = [0.0; 8];
+            let mut diag = [0.0; 8];
+            let mut upper = [0.0; 8];
+            let mut rhs = [0.0; 8];
+            let mut k = 0;
+            while k < m {
+                let i = k + 1;
+                lower[k] = h[i - 1];
+                diag[k] = 2.0 * (h[i - 1] + h[i]);
+                upper[k] = h[i];
+                let slope_before = (pts[i].1 - pts[i - 1].1) / h[i - 1];
+                let slope_after = (pts[i + 1].1 - pts[i].1) / h[i];
+                rhs[k] = 6.0 * (slope_after - slope_before);
+                k += 1;
+            }
+            // Thomas algorithm.
+            let mut k = 1;
+            while k < m {
+                let factor = lower[k] / diag[k - 1];
+                diag[k] -= factor * upper[k - 1];
+                rhs[k] -= factor * rhs[k - 1];
+                k += 1;
+            }
+            let mut solution = [0.0; 8];
+            if m > 0 {
+                solution[m - 1] = rhs[m - 1] / diag[m - 1];
+                let mut k = m - 1;
+                while k > 0 {
+                    k -= 1;
+                    solution[k] = (rhs[k] - upper[k] * solution[k + 1]) / diag[k];
+                }
+            }
+            let mut i = 0;
+            while i < m {
+                second[i + 1] = solution[i];
+                i += 1;
+            }
+        }
+        Spline {
+            points: pts,
+            second,
+            len: n,
+        }
+    }
+
+    /// The knots the curve was built from.
+    fn knots(&self) -> &[(f32, f32)] {
+        &self.points[..self.len]
+    }
+
+    /// The curve at `t`: the knots exactly, a natural cubic between them,
+    /// with room to overshoot slightly. With two points it is a straight
+    /// line.
+    fn at(&self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        let points = self.knots();
+        if points.len() < 2 {
+            return points.first().map_or(0.0, |point| point.1);
+        }
+        if t <= points[0].0 {
+            return points[0].1;
+        }
+        if t >= points.last().map_or(0.0, |point| point.0) {
+            return points.last().map_or(0.0, |point| point.1);
+        }
+        let segment = points
+            .windows(2)
+            .position(|pair| t <= pair[1].0)
+            .unwrap_or(points.len() - 2);
+        let (x0, y0) = points[segment];
+        let (x1, y1) = points[segment + 1];
+        let h = (x1 - x0).max(f32::EPSILON);
+        let a = (x1 - t) / h;
+        let b = (t - x0) / h;
+        a * y0
+            + b * y1
+            + ((a * a * a - a) * self.second[segment] + (b * b * b - b) * self.second[segment + 1])
+                * h
+                * h
+                / 6.0
+    }
+}
+
 /// A line-synced line gets one glow for the whole line.
-const LINE_GLOW: &[(f32, f32)] = &[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)];
+const LINE_GLOW: Spline = Spline::new(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)]);
 const LINE_GLOW_HZ: f32 = 1.0;
 const LINE_GLOW_DAMPING: f32 = 0.50;
 /// The letter and word animation curves, copied from Spicy Lyrics'
 /// `LetterScaleRange`, `YOffsetRange` and `GlowRange`.
-const LETTER_SCALE: &[(f32, f32)] = &[(0.0, 0.95), (0.7, 1.175), (1.0, 1.0)];
-const WORD_SCALE: &[(f32, f32)] = &[(0.0, 0.95), (0.7, 1.04), (1.0, 1.0)];
-const LETTER_LIFT: &[(f32, f32)] = &[(0.0, 0.01), (0.9, -1.0 / 56.0), (1.0, 0.0)];
-const WORD_LIFT: &[(f32, f32)] = &[(0.0, 0.01), (0.9, -1.0 / 60.0), (1.0, 0.0)];
-const GLOW: &[(f32, f32)] = &[(0.0, 0.0), (0.15, 1.0), (0.6, 1.0), (1.0, 0.0)];
+const LETTER_SCALE: Spline = Spline::new(&[(0.0, 0.95), (0.7, 1.175), (1.0, 1.0)]);
+const WORD_SCALE: Spline = Spline::new(&[(0.0, 0.95), (0.7, 1.04), (1.0, 1.0)]);
+const LETTER_LIFT: Spline = Spline::new(&[(0.0, 0.01), (0.9, -1.0 / 56.0), (1.0, 0.0)]);
+const WORD_LIFT: Spline = Spline::new(&[(0.0, 0.01), (0.9, -1.0 / 60.0), (1.0, 0.0)]);
+const GLOW: Spline = Spline::new(&[(0.0, 0.0), (0.15, 1.0), (0.6, 1.0), (1.0, 0.0)]);
 /// Spicy Lyrics chases those curves with damped springs rather than reading
 /// them directly. These are its exact Spring settings: one frequency per
 /// channel, and word letters damped differently from split letters (a
@@ -108,10 +229,10 @@ const INTERLUDE_GAP_MS: u32 = 3_000;
 const DOT_PRE_HIDDEN_MS: u32 = 500;
 /// The dots' own curves and springs, from Spicy's dot renderer. Each dot takes
 /// its turn across a third of the interlude.
-const DOT_SCALE: &[(f32, f32)] = &[(0.0, 0.75), (0.7, 1.05), (1.0, 1.0)];
-const DOT_LIFT: &[(f32, f32)] = &[(0.0, 0.0), (0.9, -0.12), (1.0, 0.0)];
-const DOT_GLOW: &[(f32, f32)] = &[(0.0, 0.0), (0.6, 1.0), (1.0, 1.0)];
-const DOT_OPACITY: &[(f32, f32)] = &[(0.0, 0.35), (0.6, 1.0), (1.0, 1.0)];
+const DOT_SCALE: Spline = Spline::new(&[(0.0, 0.75), (0.7, 1.05), (1.0, 1.0)]);
+const DOT_LIFT: Spline = Spline::new(&[(0.0, 0.0), (0.9, -0.12), (1.0, 0.0)]);
+const DOT_GLOW: Spline = Spline::new(&[(0.0, 0.0), (0.6, 1.0), (1.0, 1.0)]);
+const DOT_OPACITY: Spline = Spline::new(&[(0.0, 0.35), (0.6, 1.0), (1.0, 1.0)]);
 const DOT_SCALE_HZ: f32 = 0.70;
 const DOT_SCALE_DAMPING: f32 = 0.60;
 const DOT_LIFT_HZ: f32 = 1.25;
@@ -973,7 +1094,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     let Some(now) = app.now_playing() else {
         return;
     };
-    let uri = now.uri.clone();
+    let uri = &now.uri;
     let position = now.position_ms;
     ui.horizontal(|ui| {
         theme::section_title(ui, palette, &gettext(app.locale, "Spicy Lyrics"));
@@ -1003,7 +1124,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
         Loadable::Loaded(Some(lyrics))
             if app.lyrics_uri.as_deref() == Some(uri.as_str()) && !lyrics.instrumental =>
         {
-            lyrics.clone()
+            lyrics
         }
         _ => {
             theme::subtle(ui, palette, &gettext(app.locale, "No lyrics"));
@@ -1011,7 +1132,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
         }
     };
     let active = lyrics.active_line(position);
-    let interludes = interludes(&lyrics);
+    let interludes = interludes(lyrics);
     let intro = interludes
         .iter()
         .enumerate()
@@ -1045,7 +1166,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
         .ctx()
         .data_mut(|data| data.remove_temp::<Motion>(motion_id))
         .unwrap_or_default();
-    motion.begin(&uri);
+    motion.begin(uri);
     if !app.settings.spicy_now_playing_motion {
         motion.dt = 0.0;
     }
@@ -1058,6 +1179,11 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
         palette.text
     };
     let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
+    // The sheet is borrowed, not cloned per frame: the actions the lines
+    // push and the settings they read split off the app here.
+    let actions = &mut app.actions;
+    let glow_enabled = app.settings.spicy_glow;
+    let locale = app.locale;
     if start == 0
         && let Some((ordinal, interlude)) = intro
     {
@@ -1070,7 +1196,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
             position,
             ordinal,
             interlude,
-            app.settings.spicy_glow,
+            glow_enabled,
             &mut motion,
             spring_dt,
         );
@@ -1079,9 +1205,11 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     let has_duet = lyrics.lines.iter().any(|line| line.opposite_aligned);
     for (index, line) in lyrics.lines.iter().enumerate().take(end).skip(start) {
         draw_line(
-            app,
+            actions,
+            glow_enabled,
+            spring_dt,
             ui,
-            &lyrics,
+            lyrics,
             index,
             line,
             position,
@@ -1097,7 +1225,8 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
         );
         for (bg_index, bg) in line.background.iter().enumerate() {
             draw_background_line(
-                app,
+                actions,
+                glow_enabled,
                 ui,
                 line,
                 bg,
@@ -1129,7 +1258,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
                 position,
                 ordinal,
                 interlude,
-                app.settings.spicy_glow,
+                glow_enabled,
                 &mut motion,
                 spring_dt,
             );
@@ -1147,7 +1276,7 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
         .springs
         .retain(|(line, _, _), _| active == Some(*line as usize));
     if let Some(attribution) = lyrics.attribution.as_ref() {
-        widgets::lyrics_attribution(app, ui, attribution, 11.0, palette);
+        widgets::lyrics_attribution(actions, locale, ui, attribution, 11.0, palette);
     }
     let animating = motion.animating();
     ui.ctx()
@@ -1223,7 +1352,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
             );
             return;
         }
-        Loadable::Loaded(Some(lyrics)) => lyrics.clone(),
+        Loadable::Loaded(Some(lyrics)) => lyrics,
     };
     let motion_id = egui::Id::new("spicy-lyrics-motion");
     let mut motion = ui
@@ -1231,7 +1360,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
         .data_mut(|data| data.remove_temp::<Motion>(motion_id))
         .unwrap_or_default();
     motion.begin(&now.uri);
-    let interludes = interludes(&lyrics);
+    let interludes = interludes(lyrics);
 
     let active = lyrics.active_line(now.position_ms);
     // A Follow click resets the remembered line after drawing, as the side
@@ -1270,6 +1399,12 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
     let following = app.lyrics_following && !manual_scroll;
     let follow = following;
     let animation = crate::motion::scroll(ui.ctx(), 0.45);
+    let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
+    // The sheet is borrowed, not cloned per frame: the actions the lines
+    // push and the settings they read split off the app here.
+    let actions = &mut app.actions;
+    let glow_enabled = app.settings.spicy_glow;
+    let locale = app.locale;
     // egui's edge fade paints the panel's fill over the scroll edge. On the
     // full-screen art backdrop that becomes an opaque black band, so the
     // full-screen view opts out and keeps Spicy's clean edge.
@@ -1294,7 +1429,6 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
             // The row the view follows, with its scroll key: a line's index,
             // or -2 minus an interlude's ordinal while only music plays.
             let mut active_target: Option<(Rect, i32)> = None;
-            let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
             // Only the pause the words are in takes a row; one later in the
             // song would otherwise sit in the sheet as a blank stretch.
             let interlude_at = |after: Option<usize>| {
@@ -1325,7 +1459,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
                                 now.position_ms,
                                 ordinal,
                                 interlude,
-                                app.settings.spicy_glow,
+                                glow_enabled,
                                 &mut motion,
                                 spring_dt,
                             )
@@ -1347,9 +1481,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
                     .scope(|ui| {
                         ui.multiply_opacity(edge_fade);
                         draw_line(
-                            app,
+                            actions,
+                            glow_enabled,
+                            spring_dt,
                             ui,
-                            &lyrics,
+                            lyrics,
                             index,
                             line,
                             now.position_ms,
@@ -1379,7 +1515,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
                     ui.scope(|ui| {
                         ui.multiply_opacity(fade);
                         draw_background_line(
-                            app,
+                            actions,
+                            glow_enabled,
                             ui,
                             line,
                             bg,
@@ -1418,7 +1555,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
                                 now.position_ms,
                                 ordinal,
                                 interlude,
-                                app.settings.spicy_glow,
+                                glow_enabled,
                                 &mut motion,
                                 spring_dt,
                             )
@@ -1436,7 +1573,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
             });
             if let Some(attribution) = lyrics.attribution.as_ref() {
                 widgets::lyrics_attribution(
-                    app,
+                    actions,
+                    locale,
                     ui,
                     attribution,
                     (size * 0.55).clamp(11.0, 15.0),
@@ -1515,6 +1653,7 @@ fn animated_font(size: f32) -> FontId {
 /// One word or split letter, with its karaoke fill and optional glow. Glow is
 /// drawn behind every glyph in a separate pass, as the extension's text shadow
 /// is, so it can never cover the words around it.
+#[derive(Clone)]
 struct SpicyGlyph {
     galley: Arc<egui::Galley>,
     halo: Option<Arc<egui::Galley>>,
@@ -1551,13 +1690,10 @@ fn push_glyph(
         center.x - galley.size().x / 2.0,
         center.y - galley.size().y / 2.0,
     );
+    // The halo is the same shaping at the same size, so it reuses this
+    // galley instead of laying the word out a second time.
     let (halo, halo_pos) = if halo_alpha > 0 {
-        let halo = painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER);
-        let halo_pos = pos2(
-            center.x - halo.size().x / 2.0,
-            center.y - halo.size().y / 2.0,
-        );
-        (Some(halo), halo_pos)
+        (Some(galley.clone()), pos)
     } else {
         (None, pos)
     };
@@ -1739,7 +1875,17 @@ fn paint_glyphs(
 /// instead of measuring every word again each repaint.
 #[derive(Clone, Default)]
 struct Measure {
-    size: f32,
+    /// One cache per text size in use (lead size, background size at three
+    /// quarters of it, the preview's own size), keyed by the size's bits. A
+    /// single shared cache keyed by whichever size came last would clear
+    /// itself on every alternation and re-measure every word each frame.
+    /// At most a few sizes live at once; a window resize sweeps through
+    /// many, so the set resets rather than growing without bound.
+    sizes: HashMap<u32, SizeCache>,
+}
+
+#[derive(Clone, Default)]
+struct SizeCache {
     advances: HashMap<char, f32>,
     words: HashMap<String, f32>,
 }
@@ -1897,11 +2043,22 @@ struct Motion {
     lines: HashMap<u32, LineSprings>,
     dots: HashMap<(u32, u32), DotSprings>,
     measure: Measure,
+    /// Split letters' centres within their shaped syllable, by text size
+    /// then text: plain numbers, so (unlike galleys) they stay valid across
+    /// frames. `None` caches a shaping whose glyphs did not line up with
+    /// the letters, which falls back to isolated advances.
+    centres: HashMap<u32, CentresByText>,
+    /// Scratch glyph buffer, taken and cleared per line instead of
+    /// allocating a fresh vector for every line of every frame.
+    glyphs: Vec<SpicyGlyph>,
     /// The scroll target last asserted, as (row, width, height): the sung
     /// row's index, negated past -1 for an interlude's ordinal. A line
     /// change scrolls once instead of chasing its target every frame.
     scrolled: Option<(i32, u32, u32)>,
 }
+
+/// Shaped letter centres by syllable text, at one text size.
+type CentresByText = HashMap<String, Option<Arc<[f32]>>>;
 
 impl Motion {
     fn begin(&mut self, uri: &str) {
@@ -1913,6 +2070,8 @@ impl Motion {
             self.lines.clear();
             self.dots.clear();
             self.measure = Measure::default();
+            self.centres.clear();
+            self.glyphs.clear();
             self.scrolled = None;
             self.last_frame = Some(now);
             self.dt = 0.0;
@@ -1935,16 +2094,50 @@ impl Motion {
                 .any(|line| line.alpha.moving() || line.scale.moving())
             || self.dots.values().any(DotSprings::moving)
     }
+
+    /// The shaped centres of `text` at `size`, from cache when they were
+    /// computed before: shaping a syllable every frame to learn where its
+    /// letters sit costs a layout per held word per frame, for numbers
+    /// that never change.
+    fn shaped_centres(
+        &mut self,
+        painter: &egui::Painter,
+        text: &str,
+        font: &FontId,
+        size: f32,
+    ) -> Option<Arc<[f32]>> {
+        let key = size.to_bits();
+        if let Some(cached) = self.centres.get(&key).and_then(|by_text| by_text.get(text)) {
+            return cached.clone();
+        }
+        let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER);
+        let computed = shaped_centres(&galley, text).map(|centres| Arc::from(centres.as_slice()));
+        if !self.centres.contains_key(&key) && self.centres.len() >= 4 {
+            self.centres.clear();
+        }
+        self.centres
+            .entry(key)
+            .or_default()
+            .insert(text.to_owned(), computed.clone());
+        computed
+    }
 }
 
 impl Measure {
-    fn advance(&mut self, ui: &egui::Ui, font: &FontId, size: f32, ch: char) -> f32 {
-        if (self.size - size).abs() > f32::EPSILON {
-            self.size = size;
-            self.advances.clear();
-            self.words.clear();
+    fn cache(&mut self, size: f32) -> &mut SizeCache {
+        let key = size.to_bits();
+        if !self.sizes.contains_key(&key) && self.sizes.len() >= 4 {
+            self.sizes.clear();
         }
-        if let Some(width) = self.advances.get(&ch) {
+        self.sizes.entry(key).or_default()
+    }
+
+    fn advance(&mut self, ui: &egui::Ui, font: &FontId, size: f32, ch: char) -> f32 {
+        if let Some(width) = self
+            .sizes
+            .get(&size.to_bits())
+            .and_then(|cache| cache.advances.get(&ch))
+        {
             return *width;
         }
         let width = ui
@@ -1953,19 +2146,18 @@ impl Measure {
             .size()
             .x
             .max(if ch == ' ' { size * 0.25 } else { 0.0 });
-        self.advances.insert(ch, width);
+        self.cache(size).advances.insert(ch, width);
         width
     }
 
     /// The shaped width of a word, so manual wrapping uses the same advances
     /// as the galley the passive path paints.
     fn word(&mut self, ui: &egui::Ui, font: &FontId, size: f32, text: &str) -> f32 {
-        if (self.size - size).abs() > f32::EPSILON {
-            self.size = size;
-            self.advances.clear();
-            self.words.clear();
-        }
-        if let Some(width) = self.words.get(text) {
+        if let Some(width) = self
+            .sizes
+            .get(&size.to_bits())
+            .and_then(|cache| cache.words.get(text))
+        {
             return *width;
         }
         let width = ui
@@ -1973,7 +2165,7 @@ impl Measure {
             .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
             .size()
             .x;
-        self.words.insert(text.to_owned(), width);
+        self.cache(size).words.insert(text.to_owned(), width);
         width
     }
 }
@@ -1985,7 +2177,8 @@ impl Measure {
 /// click does.
 #[allow(clippy::too_many_arguments)]
 fn draw_background_line(
-    app: &mut App,
+    actions: &mut Vec<Action>,
+    glow_enabled: bool,
     ui: &mut egui::Ui,
     lead: &crate::lyrics::Line,
     bg: &crate::lyrics::Line,
@@ -2004,14 +2197,9 @@ fn draw_background_line(
     let at = bg.at_ms.unwrap_or(0);
     let sung_past = position >= bg.end_ms.unwrap_or(at);
     let singing = position >= at && !sung_past;
-    let temp = Lyrics {
-        lines: vec![bg.clone()],
-        synced: true,
-        instrumental: false,
-        attribution: None,
-    };
     let rtl = crate::bidi::is_rtl(&bg.text);
-    let units = temp.units(0, duration);
+    let units =
+        crate::lyrics::line_units(bg, crate::lyrics::standalone_line_end(bg, duration), true);
     let units = if rtl {
         group_word_fragments(units)
     } else {
@@ -2054,13 +2242,13 @@ fn draw_background_line(
         }
     }
     if duet {
-        let mut rows: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
+        let mut rows = vec![0.0f32; row as usize + 1];
         for (_, slot_x, slot_w, r) in &layout {
-            let end = rows.entry(*r).or_insert(0.0);
+            let end = &mut rows[*r as usize];
             *end = end.max(*slot_x + *slot_w);
         }
         for (_, slot_x, _, r) in &mut layout {
-            *slot_x += duet_shift(width, rows[r]);
+            *slot_x += duet_shift(width, rows[*r as usize]);
         }
     }
     let line_height = bg_size * LINE_LEADING;
@@ -2101,14 +2289,15 @@ fn draw_background_line(
     let rest_alpha = (0.3 * 255.0 * fade).round() as u8;
     let fill_alpha = overlay_alpha(0.3, 0.6, fade);
     let painter = ui.painter().with_clip_rect(ui.clip_rect());
-    let mut glyphs = Vec::with_capacity(units.len());
+    let mut glyphs = std::mem::take(&mut motion.glyphs);
+    glyphs.clear();
     for (unit_index, slot_x, slot_w, unit_row) in &layout {
         let unit = &units[*unit_index];
         let p = progress(position, unit.at_ms, unit.end_ms);
         let scale = spline(WORD_SCALE, p);
         let lift = spline(WORD_LIFT, p) * bg_size;
         let glow = spline(GLOW, p).clamp(0.0, 1.0);
-        let (halo_alpha, halo_radius) = if app.settings.spicy_glow && glow > 0.02 {
+        let (halo_alpha, halo_radius) = if glow_enabled && glow > 0.02 {
             ((glow * 89.0).round() as u8, 4.0 + 2.0 * glow)
         } else {
             (0, 0.0)
@@ -2140,11 +2329,13 @@ fn draw_background_line(
         );
     }
     paint_glyphs(&painter, &glyphs, text_color, rect.top(), ui.clip_rect());
+    glyphs.clear();
+    motion.glyphs = glyphs;
     if response.clicked()
         && let Some(at_ms) = lead.at_ms
     {
-        app.actions.push(Action::Seek(seek_target(at_ms)));
-        app.actions.push(Action::FollowLyrics);
+        actions.push(Action::Seek(seek_target(at_ms)));
+        actions.push(Action::FollowLyrics);
     }
     rect
 }
@@ -2152,7 +2343,9 @@ fn draw_background_line(
 /// Draws one line and returns the rect its words occupy.
 #[allow(clippy::too_many_arguments)]
 fn draw_line(
-    app: &mut App,
+    actions: &mut Vec<Action>,
+    glow_enabled: bool,
+    spring_dt: f32,
     ui: &mut egui::Ui,
     lyrics: &Lyrics,
     index: usize,
@@ -2180,7 +2373,7 @@ fn draw_line(
     let rtl = lyrics.synced && crate::bidi::is_rtl(text);
     if !lyrics.synced {
         return draw_plain_line(
-            app,
+            actions,
             ui,
             line,
             index,
@@ -2205,7 +2398,7 @@ fn draw_line(
     };
     if units.is_empty() {
         return draw_plain_line(
-            app,
+            actions,
             ui,
             line,
             index,
@@ -2237,7 +2430,6 @@ fn draw_line(
     // Only source-timed lyrics carry word or syllable times. Everything else
     // is one line sweep at the line's own pace.
     let precise = lyrics.synced && !line.syllables.is_empty();
-    let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
     // A word-synced line stops being sung when its last syllable does, which
     // is what leaves room for an interlude. A line-synced line runs to the
     // next one, as it always has.
@@ -2264,7 +2456,7 @@ fn draw_line(
     let layout_font = theme::bold(layout_size);
     let mut x = 0.0;
     let mut row = 0;
-    let mut unit_layout: Vec<(usize, f32, f32, u32)> = Vec::new();
+    let mut unit_layout: Vec<(usize, f32, f32, u32)> = Vec::with_capacity(units.len());
     for (unit_index, unit) in units.iter().enumerate() {
         let width = motion
             .measure
@@ -2296,13 +2488,13 @@ fn draw_line(
     if duet {
         // The opposite voice hugs the right edge of the whole column:
         // shift each row so its end lands there.
-        let mut rows: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
+        let mut rows = vec![0.0f32; row as usize + 1];
         for (_, slot_x, slot_w, row) in &unit_layout {
-            let end = rows.entry(*row).or_insert(0.0);
+            let end = &mut rows[*row as usize];
             *end = end.max(*slot_x + *slot_w);
         }
         for (_, slot_x, _, row) in &mut unit_layout {
-            let row_end = rows[row];
+            let row_end = rows[*row as usize];
             *slot_x += duet_shift(width, row_end);
         }
     }
@@ -2375,7 +2567,8 @@ fn draw_line(
         } else {
             active.map_or(0.0, |active| blur_amount(index.abs_diff(active)))
         };
-        let mut glyphs = Vec::with_capacity(units.len());
+        let mut glyphs = std::mem::take(&mut motion.glyphs);
+        glyphs.clear();
         for (unit_index, unit_x, unit_width, unit_row) in &unit_layout {
             let unit = &units[*unit_index];
             let unit_y = rect.top() + 2.0 + *unit_row as f32 * line_height + size * 0.5;
@@ -2406,12 +2599,14 @@ fn draw_line(
             );
         }
         paint_glyphs(&painter, &glyphs, text_color, rect.top(), ui.clip_rect());
+        glyphs.clear();
+        motion.glyphs = glyphs;
         if lyrics.synced
             && response.clicked()
             && let Some(at_ms) = line.at_ms
         {
-            app.actions.push(Action::Seek(seek_target(at_ms)));
-            app.actions.push(Action::FollowLyrics);
+            actions.push(Action::Seek(seek_target(at_ms)));
+            actions.push(Action::FollowLyrics);
         }
         return rect;
     }
@@ -2432,9 +2627,10 @@ fn draw_line(
         let glow = springs
             .glow
             .step(spring_dt, LINE_GLOW_HZ, LINE_GLOW_DAMPING);
-        if app.settings.spicy_glow { glow } else { 0.0 }
+        if glow_enabled { glow } else { 0.0 }
     };
-    let mut glyphs = Vec::with_capacity(units.len());
+    let mut glyphs = std::mem::take(&mut motion.glyphs);
+    glyphs.clear();
     let active_font = if precise {
         font.clone()
     } else {
@@ -2489,16 +2685,28 @@ fn draw_line(
             // follows its own span: no neighbour wave (that belongs to its
             // other renderer), and the glow runs from the letter's start
             // to the syllable's end.
-            let letters = Lyrics::letters(unit);
-            // Letter centres from the shaped syllable, so kerning and
+            // Letter spans and centres without building either per frame:
+            // the spans are the even spread `Lyrics::letters` computes,
+            // worked out per character as it comes, and the centres are
+            // cached numbers from the shaped syllable, so kerning and
             // ligatures place letters where the unsplit word puts them;
             // isolated advances are the fallback when shaping merged or
             // split glyphs.
-            let shaped =
-                painter.layout_no_wrap(unit.text.clone(), font.clone(), Color32::PLACEHOLDER);
-            let centres = shaped_centres(&shaped, &letters);
+            let count = unit.text.chars().count();
+            let span = unit.end_ms.saturating_sub(unit.at_ms);
+            let sung = span
+                .saturating_sub(crate::lyrics::LETTER_TRIM_MS)
+                .max(span / 2);
+            let each = sung / count.max(1) as u32;
+            let centres = motion.shaped_centres(&painter, &unit.text, &font, size);
             let mut offset = 0.0;
-            for (letter_index, (character, at, end)) in letters.into_iter().enumerate() {
+            for (letter_index, character) in unit.text.chars().enumerate() {
+                let (at, end) = if count < 2 {
+                    (unit.at_ms, unit.end_ms)
+                } else {
+                    let start = unit.at_ms + each * letter_index as u32;
+                    (start, start + each.max(1))
+                };
                 let advance = motion.measure.advance(ui, &font, size, character);
                 let char_center = match centres.as_ref() {
                     Some(centres) => unit_x + centres[letter_index],
@@ -2541,15 +2749,17 @@ fn draw_line(
                 // Neighbours' shadows composite over each other, which is
                 // also what keeps the held syllable reading as one glow.
                 let glow = glow.clamp(0.0, 1.0);
-                let (halo_alpha, halo_radius) = if app.settings.spicy_glow && glow > 0.02 {
+                let (halo_alpha, halo_radius) = if glow_enabled && glow > 0.02 {
                     ((glow * 204.0).round() as u8, 4.0 + 8.0 * glow)
                 } else {
                     (0, 0.0)
                 };
+                let mut char_buf = [0u8; 4];
+                let character_text = character.encode_utf8(&mut char_buf);
                 push_glyph(
                     &mut glyphs,
                     &painter,
-                    &character.to_string(),
+                    character_text,
                     animated_font(size * scale),
                     pos2(char_center, unit_y + lift),
                     halo_alpha,
@@ -2588,7 +2798,7 @@ fn draw_line(
             // A sung word's shadow reaches at most 35% white at 6 points
             // of blur, and the glow setting turns it off entirely.
             let glow = glow.clamp(0.0, 1.0);
-            let (halo_alpha, halo_radius) = if app.settings.spicy_glow {
+            let (halo_alpha, halo_radius) = if glow_enabled {
                 ((glow * 89.0).round() as u8, 4.0 + 2.0 * glow)
             } else {
                 (0, 0.0)
@@ -2615,12 +2825,14 @@ fn draw_line(
         }
     }
     paint_glyphs(&painter, &glyphs, text_color, line_fill_y, ui.clip_rect());
+    glyphs.clear();
+    motion.glyphs = glyphs;
     if lyrics.synced
         && response.clicked()
         && let Some(at_ms) = line.at_ms
     {
-        app.actions.push(Action::Seek(seek_target(at_ms)));
-        app.actions.push(Action::FollowLyrics);
+        actions.push(Action::Seek(seek_target(at_ms)));
+        actions.push(Action::FollowLyrics);
     }
     Rect::from_min_size(rect.min, vec2(max_width, (row + 1) as f32 * line_height))
 }
@@ -2629,14 +2841,15 @@ fn draw_line(
 /// join them into a single shaped word spanning the fragments' whole
 /// time, so joining scripts (Arabic above all) shape as words, not as
 /// isolated fragments.
-fn group_word_fragments(units: Vec<crate::lyrics::Word>) -> Vec<crate::lyrics::Word> {
-    let mut grouped: Vec<crate::lyrics::Word> = Vec::with_capacity(units.len());
+fn group_word_fragments(units: Vec<crate::lyrics::Word<'_>>) -> Vec<crate::lyrics::Word<'_>> {
+    let mut grouped: Vec<crate::lyrics::Word<'_>> = Vec::with_capacity(units.len());
     for unit in units {
         match grouped.last_mut() {
             Some(last) if !unit.space_before => {
-                last.text.push_str(&unit.text);
+                // The one place unit text is owned: shaped as a word, the
+                // fragments' letters must join.
+                last.text.to_mut().push_str(&unit.text);
                 last.end_ms = last.end_ms.max(unit.end_ms);
-                last.parts.extend(unit.parts);
             }
             _ => grouped.push(unit),
         }
@@ -2644,22 +2857,22 @@ fn group_word_fragments(units: Vec<crate::lyrics::Word>) -> Vec<crate::lyrics::W
     grouped
 }
 
-/// Each letter's centre within a shaped `galley`, in the order `letters`
-/// carries them, when shaping kept one glyph per letter. `None` when it
-/// did not (a ligature merged glyphs, a cluster split), and the caller
-/// falls back to isolated advances.
-fn shaped_centres(galley: &egui::Galley, letters: &[(char, u32, u32)]) -> Option<Vec<f32>> {
+/// Each letter's centre within a shaped `galley` of `text`, in text order,
+/// when shaping kept one glyph per letter. `None` when it did not (a
+/// ligature merged glyphs, a cluster split), and the caller falls back to
+/// isolated advances.
+fn shaped_centres(galley: &egui::Galley, text: &str) -> Option<Vec<f32>> {
     if galley.rows.len() != 1 {
         return None;
     }
     let glyphs = &galley.rows[0].row.glyphs;
-    if glyphs.len() != letters.len() {
+    if glyphs.len() != text.chars().count() {
         return None;
     }
     let origin = glyphs.first()?.pos.x;
     let mut centres = Vec::with_capacity(glyphs.len());
-    for (glyph, (character, _, _)) in glyphs.iter().zip(letters) {
-        if glyph.chr != *character {
+    for (glyph, character) in glyphs.iter().zip(text.chars()) {
+        if glyph.chr != character {
             return None;
         }
         centres.push(glyph.pos.x - origin + glyph.advance_width / 2.0);
@@ -2671,7 +2884,7 @@ fn shaped_centres(galley: &egui::Galley, letters: &[(char, u32, u32)]) -> Option
 /// view cannot lay out.
 #[allow(clippy::too_many_arguments)]
 fn draw_plain_line(
-    app: &mut App,
+    actions: &mut Vec<Action>,
     ui: &mut egui::Ui,
     line: &crate::lyrics::Line,
     index: usize,
@@ -2771,8 +2984,8 @@ fn draw_plain_line(
         && response.clicked()
         && let Some(at_ms) = line.at_ms
     {
-        app.actions.push(Action::Seek(seek_target(at_ms)));
-        app.actions.push(Action::FollowLyrics);
+        actions.push(Action::Seek(seek_target(at_ms)));
+        actions.push(Action::FollowLyrics);
     }
     rect
 }
@@ -2797,80 +3010,10 @@ fn fill_fraction(progress: f32, letters: bool) -> f32 {
     (FILL_START + FILL_WIDTH * eased).clamp(0.0, 1.0)
 }
 
-/// A natural cubic spline through the animation points, as the reference
-/// interpolates its curves: derivatives continuous at every knot (so a
-/// peak is rounded, not cornered), second derivative zero at both ends,
-/// and room to overshoot slightly between knots. With two points it is a
-/// straight line.
-fn spline(points: &[(f32, f32)], t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    if points.len() < 2 {
-        return points.first().map_or(0.0, |point| point.1);
-    }
-    if t <= points[0].0 {
-        return points[0].1;
-    }
-    if t >= points.last().map_or(0.0, |point| point.0) {
-        return points.last().map_or(0.0, |point| point.1);
-    }
-    let segment = points
-        .windows(2)
-        .position(|pair| t <= pair[1].0)
-        .unwrap_or(points.len() - 2);
-    let (x0, y0) = points[segment];
-    let (x1, y1) = points[segment + 1];
-    let h = (x1 - x0).max(f32::EPSILON);
-    let second = natural_second_derivatives(points);
-    let a = (x1 - t) / h;
-    let b = (t - x0) / h;
-    a * y0
-        + b * y1
-        + ((a * a * a - a) * second[segment] + (b * b * b - b) * second[segment + 1]) * h * h / 6.0
-}
-
-/// The second derivatives of the natural spline through `points`, from the
-/// tridiagonal system the interior knots satisfy (endpoints zero).
-fn natural_second_derivatives(points: &[(f32, f32)]) -> Vec<f32> {
-    let n = points.len();
-    let mut second = vec![0.0; n];
-    if n <= 2 {
-        return second;
-    }
-    // Interior unknowns M[1..n-1]: h[i-1] M[i-1] + 2(h[i-1]+h[i]) M[i]
-    // + h[i] M[i+1] = 6 * slope[i] - 6 * slope[i-1], with M[0] = M[n-1] = 0.
-    let h: Vec<f32> = points
-        .windows(2)
-        .map(|pair| (pair[1].0 - pair[0].0).max(f32::EPSILON))
-        .collect();
-    let m = n - 2;
-    let mut lower = vec![0.0; m];
-    let mut diag = vec![0.0; m];
-    let mut upper = vec![0.0; m];
-    let mut rhs = vec![0.0; m];
-    for k in 0..m {
-        let i = k + 1;
-        lower[k] = h[i - 1];
-        diag[k] = 2.0 * (h[i - 1] + h[i]);
-        upper[k] = h[i];
-        let slope_before = (points[i].1 - points[i - 1].1) / h[i - 1];
-        let slope_after = (points[i + 1].1 - points[i].1) / h[i];
-        rhs[k] = 6.0 * (slope_after - slope_before);
-    }
-    // Thomas algorithm.
-    for k in 1..m {
-        let factor = lower[k] / diag[k - 1];
-        diag[k] -= factor * upper[k - 1];
-        rhs[k] -= factor * rhs[k - 1];
-    }
-    let mut solution = vec![0.0; m];
-    if m > 0 {
-        solution[m - 1] = rhs[m - 1] / diag[m - 1];
-        for k in (0..m - 1).rev() {
-            solution[k] = (rhs[k] - upper[k] * solution[k + 1]) / diag[k];
-        }
-    }
-    second[1..(m + 1)].copy_from_slice(&solution[..m]);
-    second
+/// A curve's value at `t` (see `Spline::at`): kept as a free function so
+/// call sites read as before.
+fn spline(curve: Spline, t: f32) -> f32 {
+    curve.at(t)
 }
 
 /// Scrolls so the middle of `line` sits `at` of the way down the visible
@@ -2947,21 +3090,20 @@ mod tests {
         // Through the knots exactly, rounded between them: the midpoint of
         // the rise sits above the straight-line midpoint, where a
         // per-segment smoothstep's flattening at the peak would not.
-        for &(points, _) in [
-            (LETTER_SCALE, 0),
-            (WORD_SCALE, 0),
-            (LETTER_LIFT, 0),
-            (WORD_LIFT, 0),
-            (GLOW, 0),
-            (DOT_SCALE, 0),
-            (LINE_GLOW, 0),
-        ]
-        .iter()
-        {
-            for &(x, y) in points {
+        for curve in [
+            LETTER_SCALE,
+            WORD_SCALE,
+            LETTER_LIFT,
+            WORD_LIFT,
+            GLOW,
+            DOT_SCALE,
+            LINE_GLOW,
+        ] {
+            for &(x, y) in curve.knots() {
                 assert!(
-                    (spline(points, x) - y).abs() < 0.001,
-                    "knot ({x}, {y}) of {points:?}"
+                    (curve.at(x) - y).abs() < 0.001,
+                    "knot ({x}, {y}) of {:?}",
+                    curve.knots()
                 );
             }
         }
@@ -3143,14 +3285,20 @@ mod tests {
 
     #[test]
     fn fragments_of_one_word_are_shaped_together_on_rtl_lines() {
-        let word = |at_ms, end_ms, text: &str, space_before| crate::lyrics::Word {
-            at_ms,
-            end_ms,
-            text: text.into(),
-            space_before,
-            letters: false,
-            parts: Vec::new(),
-        };
+        fn word<'a>(
+            at_ms: u32,
+            end_ms: u32,
+            text: &'a str,
+            space_before: bool,
+        ) -> crate::lyrics::Word<'a> {
+            crate::lyrics::Word {
+                at_ms,
+                end_ms,
+                text: text.into(),
+                space_before,
+                letters: false,
+            }
+        }
         let grouped = group_word_fragments(vec![
             word(0, 400, "أنا", false),
             word(400, 900, "لا", false),

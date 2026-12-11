@@ -409,10 +409,7 @@ mod tests {
         assert_eq!(lyrics.lines[0].text, "Life is short");
         let units = lyrics.units(0, 3_000);
         assert_eq!(
-            units
-                .iter()
-                .map(|unit| unit.text.as_str())
-                .collect::<Vec<_>>(),
+            units.iter().map(|unit| &*unit.text).collect::<Vec<_>>(),
             ["L", "ife", "is", "short"],
             "one unit per syllable, fragments touching"
         );

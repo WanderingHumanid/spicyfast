@@ -8,6 +8,7 @@
 //! length is the strongest signal for distinguishing versions with the same
 //! title.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -94,38 +95,27 @@ pub struct Syllable {
     pub continues: bool,
 }
 
-/// One timed syllable inside a word. Its character count lets the letter
-/// animation spend each real syllable's own span, rather than spreading the
-/// whole word evenly across a long hold.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WordPart {
-    pub at_ms: u32,
-    pub end_ms: u32,
-    pub chars: usize,
-}
-
 /// One animation unit of a line: a word, or a syllable of one, that the view
-/// can split into letters when it is held long enough.
+/// can split into letters when it is held long enough. The text borrows the
+/// line (or syllable) it came from, so building a line's units every frame
+/// clones no strings; only a right-to-left merge of fragments owns text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Word {
+pub struct Word<'a> {
     pub at_ms: u32,
     pub end_ms: u32,
-    pub text: String,
+    pub text: Cow<'a, str>,
     /// Whether a space separates this unit from the one before it.
     pub space_before: bool,
     /// Whether its letters animate one at a time, as Spicy Lyrics splits a
     /// word held for a second or more.
     pub letters: bool,
-    /// Real syllable spans inside this word, when the source supplied them.
-    /// Empty means the word's letters share its whole span evenly.
-    pub parts: Vec<WordPart>,
 }
 
 /// The shortest unit Spicy Lyrics splits into letters.
 const LETTER_SPLIT_MS: u32 = 1_000;
 /// Its letters finish this much before the word does, so the last one lands
 /// with the voice rather than after it.
-const LETTER_TRIM_MS: u32 = 250;
+pub(crate) const LETTER_TRIM_MS: u32 = 250;
 
 /// One credited person or profile on a lyrics answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,75 +220,13 @@ impl Lyrics {
     /// units animate one at a time. A line-synced source has no word times:
     /// its words carry the line's own span so the view can lay them out and
     /// sweep the line as a whole, without inventing a time for each word.
-    pub fn units(&self, index: usize, track_duration_ms: u32) -> Vec<Word> {
+    pub fn units(&self, index: usize, track_duration_ms: u32) -> Vec<Word<'_>> {
         let Some(line) = self.lines.get(index) else {
             return Vec::new();
         };
         let line_end = self.line_end(index, track_duration_ms);
-        let mut units: Vec<Word> = Vec::new();
-        if self.synced && !line.syllables.is_empty() {
-            // One unit per source syllable, as Spicy Lyrics' Spring renderer
-            // animates it (its syllable-joining setting defaults to off):
-            // each syllable swells on its own span, and only a syllable held
-            // a second or more splits into letters. Fragments of one word
-            // sit side by side with no space between them.
-            let mut previous_ends_space = false;
-            for (at, syllable) in line.syllables.iter().enumerate() {
-                let text = syllable.text.trim();
-                let raw = &syllable.text;
-                let starts_space = raw.starts_with(char::is_whitespace);
-                if text.is_empty() {
-                    previous_ends_space = raw.ends_with(char::is_whitespace);
-                    continue;
-                }
-                let next = line
-                    .syllables
-                    .iter()
-                    .skip(at + 1)
-                    .find(|next| next.at_ms > syllable.at_ms)
-                    .map(|next| next.at_ms);
-                let end = syllable
-                    .end_ms
-                    .filter(|end| *end > syllable.at_ms)
-                    .or(next)
-                    .or(line_end)
-                    .unwrap_or(syllable.at_ms);
-                let space_before = !units.is_empty() && (starts_space || previous_ends_space);
-                let end = end.max(syllable.at_ms);
-                units.push(Word {
-                    at_ms: syllable.at_ms,
-                    end_ms: end,
-                    text: text.to_string(),
-                    space_before,
-                    letters: end.saturating_sub(syllable.at_ms) >= LETTER_SPLIT_MS,
-                    parts: vec![WordPart {
-                        at_ms: syllable.at_ms,
-                        end_ms: end,
-                        chars: text.chars().count(),
-                    }],
-                });
-                previous_ends_space = raw.ends_with(char::is_whitespace);
-            }
-        }
-        if units.is_empty() {
-            let Some(start) = line.at_ms.filter(|_| self.synced) else {
-                return units;
-            };
-            let end = line_end.unwrap_or(start);
-            for text in line.text.split_whitespace() {
-                units.push(Word {
-                    at_ms: start,
-                    end_ms: end,
-                    text: text.to_string(),
-                    space_before: !units.is_empty(),
-                    letters: false,
-                    parts: Vec::new(),
-                });
-            }
-        }
-        units
+        line_units(line, line_end, self.synced)
     }
-
     /// `unit`'s letters, each with the instant its own animation starts and
     /// ends. A unit that is not split gives every letter the unit's own span.
     /// Split letters spread evenly over the unit's span, ending
@@ -328,6 +256,83 @@ impl Lyrics {
             })
             .collect()
     }
+}
+
+/// The animation units of one line, given the moment it stops being sung
+/// and whether it carries timing at all: [`Lyrics::units`] for a line in
+/// its sheet, and the background-vocal view for a line drawn on its own.
+/// Unit text borrows the line, so this clones no strings.
+pub(crate) fn line_units<'a>(line: &'a Line, line_end: Option<u32>, synced: bool) -> Vec<Word<'a>> {
+    let mut units: Vec<Word<'a>> = Vec::new();
+    if synced && !line.syllables.is_empty() {
+        // One unit per source syllable, as Spicy Lyrics' Spring renderer
+        // animates it (its syllable-joining setting defaults to off):
+        // each syllable swells on its own span, and only a syllable held
+        // a second or more splits into letters. Fragments of one word
+        // sit side by side with no space between them.
+        let mut previous_ends_space = false;
+        for (at, syllable) in line.syllables.iter().enumerate() {
+            let text = syllable.text.trim();
+            let raw = &syllable.text;
+            let starts_space = raw.starts_with(char::is_whitespace);
+            if text.is_empty() {
+                previous_ends_space = raw.ends_with(char::is_whitespace);
+                continue;
+            }
+            let next = line
+                .syllables
+                .iter()
+                .skip(at + 1)
+                .find(|next| next.at_ms > syllable.at_ms)
+                .map(|next| next.at_ms);
+            let end = syllable
+                .end_ms
+                .filter(|end| *end > syllable.at_ms)
+                .or(next)
+                .or(line_end)
+                .unwrap_or(syllable.at_ms);
+            let space_before = !units.is_empty() && (starts_space || previous_ends_space);
+            let end = end.max(syllable.at_ms);
+            units.push(Word {
+                at_ms: syllable.at_ms,
+                end_ms: end,
+                text: Cow::Borrowed(text),
+                space_before,
+                letters: end.saturating_sub(syllable.at_ms) >= LETTER_SPLIT_MS,
+            });
+            previous_ends_space = raw.ends_with(char::is_whitespace);
+        }
+    }
+    if units.is_empty() {
+        let Some(start) = line.at_ms.filter(|_| synced) else {
+            return units;
+        };
+        let end = line_end.unwrap_or(start);
+        for text in line.text.split_whitespace() {
+            units.push(Word {
+                at_ms: start,
+                end_ms: end,
+                text: Cow::Borrowed(text),
+                space_before: !units.is_empty(),
+                letters: false,
+            });
+        }
+    }
+    units
+}
+
+/// When a line drawn on its own stops being sung: its own end when the
+/// source carries one, else the track's length, as a one-line sheet would
+/// compute it. Background vocals have no next line to end at.
+#[cfg(feature = "spicy-lyrics")]
+pub(crate) fn standalone_line_end(line: &Line, track_duration_ms: u32) -> Option<u32> {
+    let start = line.at_ms?;
+    let next = line
+        .end_ms
+        .filter(|end| *end > start)
+        .or(Some(track_duration_ms).filter(|end| *end > start))
+        .unwrap_or(start + 3_000);
+    Some(next.max(start + 400))
 }
 
 /// Parses Spotify's `color-lyrics` response.
@@ -1606,7 +1611,6 @@ mod tests {
             text: "Hello".into(),
             space_before: true,
             letters: true,
-            parts: Vec::new(),
         };
         let letters = Lyrics::letters(&word);
         assert_eq!(letters.len(), 5);
@@ -1635,18 +1639,6 @@ mod tests {
             text: "Hello".into(),
             space_before: false,
             letters: true,
-            parts: vec![
-                WordPart {
-                    at_ms: 1_000,
-                    end_ms: 1_800,
-                    chars: 3,
-                },
-                WordPart {
-                    at_ms: 1_800,
-                    end_ms: 2_000,
-                    chars: 2,
-                },
-            ],
         };
         let letters = Lyrics::letters(&word);
         assert_eq!(letters.len(), 5);
