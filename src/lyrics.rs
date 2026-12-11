@@ -50,12 +50,33 @@ pub struct Query {
 pub struct Line {
     /// When the line starts; `None` in lyrics that carry no timing.
     pub at_ms: Option<u32>,
+    /// When the line stops being sung, when the source says so. Spotify's
+    /// line answers and the word-level provider carry one; plain LRC does
+    /// not. The animated view uses it to end a line (and start Spicy
+    /// Lyrics' interlude dots) before the next line begins. Older cached
+    /// answers load as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_ms: Option<u32>,
     pub text: String,
     /// Word timings, when the source has them: Spotify's `syllables` array or
     /// an enhanced LRC line. Empty for line-synced words, which are spread
     /// across the line instead. Older cached answers load as empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub syllables: Vec<Syllable>,
+    /// The second voice of a duet: the line is set to the opposite edge,
+    /// as the word-level provider marks it. Every other source leaves
+    /// this false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub opposite_aligned: bool,
+    /// Background vocals sung under this line: timed spans of their own,
+    /// drawn as a smaller sub-line beneath it. The provider answer carries
+    /// them on the items where the tail is echoed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<Line>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// One timed word or syllable inside a line, in milliseconds.
@@ -152,15 +173,23 @@ impl Lyrics {
         started.checked_sub(1)
     }
 
-    /// When the line at `index` stops being sung: the next timed line's
-    /// start, or the track's own length for the last one.
+    /// When the line at `index` stops being sung: its own end when the
+    /// source carries one, else the next timed line's start, or the
+    /// track's own length for the last one.
     pub fn line_end(&self, index: usize, track_duration_ms: u32) -> Option<u32> {
-        let start = self.lines.get(index)?.at_ms?;
-        let next = self
-            .lines
-            .iter()
-            .skip(index + 1)
-            .find_map(|line| line.at_ms)
+        let line = self.lines.get(index)?;
+        let start = line.at_ms?;
+        // A source that ends the line itself wins over the next line's
+        // start, which is what leaves room for an instrumental break.
+        let next = line
+            .end_ms
+            .filter(|end| *end > start)
+            .or_else(|| {
+                self.lines
+                    .iter()
+                    .skip(index + 1)
+                    .find_map(|line| line.at_ms)
+            })
             .or(Some(track_duration_ms).filter(|end| *end > start))
             .unwrap_or(start + 3_000);
         Some(next.max(start + 400))
@@ -208,9 +237,18 @@ impl Lyrics {
         let line_end = self.line_end(index, track_duration_ms);
         let mut units: Vec<Word> = Vec::new();
         if self.synced && !line.syllables.is_empty() {
+            // One unit per source syllable, as Spicy Lyrics' Spring renderer
+            // animates it (its syllable-joining setting defaults to off):
+            // each syllable swells on its own span, and only a syllable held
+            // a second or more splits into letters. Fragments of one word
+            // sit side by side with no space between them.
+            let mut previous_ends_space = false;
             for (at, syllable) in line.syllables.iter().enumerate() {
                 let text = syllable.text.trim();
+                let raw = &syllable.text;
+                let starts_space = raw.starts_with(char::is_whitespace);
                 if text.is_empty() {
+                    previous_ends_space = raw.ends_with(char::is_whitespace);
                     continue;
                 }
                 let next = line
@@ -225,39 +263,21 @@ impl Lyrics {
                     .or(next)
                     .or(line_end)
                     .unwrap_or(syllable.at_ms);
-                let raw = &syllable.text;
-                let space_before = units.is_empty()
-                    || raw.starts_with(char::is_whitespace)
-                    || (at > 0 && line.syllables[at - 1].text.ends_with(char::is_whitespace));
+                let space_before = !units.is_empty() && (starts_space || previous_ends_space);
                 let end = end.max(syllable.at_ms);
-                let chars = text.chars().count();
-                if (syllable.continues || !space_before)
-                    && let Some(unit) = units.last_mut()
-                {
-                    // A source can split a word without a leading space.
-                    // Keep it in the same unit, with its own timed span.
-                    unit.text.push_str(text);
-                    unit.end_ms = unit.end_ms.max(end);
-                    unit.parts.push(WordPart {
+                units.push(Word {
+                    at_ms: syllable.at_ms,
+                    end_ms: end,
+                    text: text.to_string(),
+                    space_before,
+                    letters: end.saturating_sub(syllable.at_ms) >= LETTER_SPLIT_MS,
+                    parts: vec![WordPart {
                         at_ms: syllable.at_ms,
                         end_ms: end,
-                        chars,
-                    });
-                    unit.letters = unit.end_ms.saturating_sub(unit.at_ms) >= LETTER_SPLIT_MS;
-                } else {
-                    units.push(Word {
-                        at_ms: syllable.at_ms,
-                        end_ms: end,
-                        text: text.to_string(),
-                        space_before,
-                        letters: end.saturating_sub(syllable.at_ms) >= LETTER_SPLIT_MS,
-                        parts: vec![WordPart {
-                            at_ms: syllable.at_ms,
-                            end_ms: end,
-                            chars,
-                        }],
-                    });
-                }
+                        chars: text.chars().count(),
+                    }],
+                });
+                previous_ends_space = raw.ends_with(char::is_whitespace);
             }
         }
         if units.is_empty() {
@@ -281,6 +301,10 @@ impl Lyrics {
 
     /// `unit`'s letters, each with the instant its own animation starts and
     /// ends. A unit that is not split gives every letter the unit's own span.
+    /// Split letters spread evenly over the unit's span, ending
+    /// [`LETTER_TRIM_MS`] early: that is Spicy Lyrics' Spring default (its
+    /// keep-syllable-pace setting is off), and each unit is already one
+    /// source syllable, so there is no pace left to keep inside it.
     pub fn letters(unit: &Word) -> Vec<(char, u32, u32)> {
         let characters: Vec<char> = unit.text.chars().collect();
         if characters.is_empty() {
@@ -294,36 +318,15 @@ impl Lyrics {
         }
         let span = unit.end_ms.saturating_sub(unit.at_ms);
         let sung = span.saturating_sub(LETTER_TRIM_MS).max(span / 2);
-        let parts_chars: usize = unit.parts.iter().map(|part| part.chars).sum();
-        if unit.parts.is_empty() || parts_chars != characters.len() {
-            let each = sung / characters.len() as u32;
-            return characters
-                .into_iter()
-                .enumerate()
-                .map(|(index, character)| {
-                    let start = unit.at_ms + each * index as u32;
-                    (character, start, start + each.max(1))
-                })
-                .collect();
-        }
-        let mut timed = Vec::with_capacity(characters.len());
-        let mut index = 0;
-        for part in &unit.parts {
-            let count = part.chars.min(characters.len().saturating_sub(index));
-            if count == 0 {
-                continue;
-            }
-            let part_span = part.end_ms.saturating_sub(part.at_ms);
-            let part_sung = part_span.saturating_sub(LETTER_TRIM_MS).max(part_span / 2);
-            let each = (part_sung / count as u32).max(1);
-            for offset in 0..count {
-                let start = part.at_ms.saturating_add(each * offset as u32);
-                timed.push((characters[index], start, start.saturating_add(each)));
-                index += 1;
-            }
-        }
-        debug_assert_eq!(index, characters.len());
-        timed
+        let each = sung / characters.len() as u32;
+        characters
+            .into_iter()
+            .enumerate()
+            .map(|(index, character)| {
+                let start = unit.at_ms + each * index as u32;
+                (character, start, start + each.max(1))
+            })
+            .collect()
     }
 }
 
@@ -354,8 +357,14 @@ pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
                 .filter(|_| declared_synced);
             Some(Line {
                 at_ms,
+                end_ms: line
+                    .get("endTimeMs")
+                    .and_then(json_ms)
+                    .filter(|end| declared_synced && at_ms.is_some_and(|start| *end > start)),
                 text: text.to_string(),
                 syllables: syllables_from(line),
+                opposite_aligned: false,
+                background: Vec::new(),
             })
         })
         .collect();
@@ -447,9 +456,10 @@ pub async fn word_sync(
     cache_dir: &Path,
     word_sync: WordSync<'_>,
 ) -> Option<Lyrics> {
-    // v2: the first parser read IsPartOfWord backwards and cached words with
-    // spaces inside them. Ignore those files rather than showing them again.
-    let path = cache_dir.join(format!("words-v2-{}.json", word_sync.track_id));
+    // v3: answers now also keep each lead's own end time. (v2 ignored the
+    // first parser, which read IsPartOfWord backwards and cached words with
+    // spaces inside them.) Ignore older files rather than showing them again.
+    let path = cache_dir.join(format!("words-v3-{}.json", word_sync.track_id));
     if let Some(cached) = read_cache(&path)
         && (cached.is_some() || !older_than(&path, NONE_LIFETIME))
     {
@@ -1034,8 +1044,11 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
         for at_ms in times {
             lines.push(Line {
                 at_ms: Some(at_ms),
+                end_ms: None,
                 text: text.clone(),
                 syllables: syllables.clone(),
+                opposite_aligned: false,
+                background: Vec::new(),
             });
         }
     }
@@ -1612,7 +1625,10 @@ mod tests {
     }
 
     #[test]
-    fn syllable_parts_pace_the_letters_inside_their_own_spans() {
+    fn letters_spread_evenly_over_the_whole_unit() {
+        // Spicy Lyrics' Spring renderer spreads a split syllable's letters
+        // evenly over its (trimmed) span; syllable pacing inside a word is
+        // an opt-in setting there and off by default upstream.
         let word = Word {
             at_ms: 1_000,
             end_ms: 2_000,
@@ -1634,16 +1650,61 @@ mod tests {
         };
         let letters = Lyrics::letters(&word);
         assert_eq!(letters.len(), 5);
-        assert_eq!(letters[0].1, 1_000);
-        assert!(letters[2].1 < 1_800, "the first syllable owns its letters");
+        assert_eq!(letters[0], ('H', 1_000, 1_150));
+        assert_eq!(letters[3], ('l', 1_450, 1_600));
         assert_eq!(
-            letters[3].1, 1_800,
-            "the second syllable starts its own span"
-        );
-        assert_eq!(
-            letters[4].2, 1_900,
+            letters[4].2, 1_750,
             "the final letter is trimmed to the voice"
         );
+    }
+
+    #[test]
+    fn a_lines_own_end_ends_it_before_the_next_line() {
+        let lyrics = Lyrics {
+            lines: vec![
+                Line {
+                    at_ms: Some(1_000),
+                    end_ms: Some(3_000),
+                    text: "one".into(),
+                    ..Line::default()
+                },
+                Line {
+                    at_ms: Some(9_000),
+                    text: "two".into(),
+                    ..Line::default()
+                },
+            ],
+            synced: true,
+            ..Lyrics::default()
+        };
+        assert_eq!(lyrics.line_end(0, 20_000), Some(3_000));
+        // An end at or before the start is not an end.
+        let mut lyrics = lyrics.clone();
+        lyrics.lines[0].end_ms = Some(1_000);
+        assert_eq!(lyrics.line_end(0, 20_000), Some(9_000));
+        // Old cached answers load with no end.
+        let cached: Lyrics = serde_json::from_str(
+            r#"{"lines":[{"at_ms":0,"text":"a line"}],"synced":true,"instrumental":false}"#,
+        )
+        .unwrap();
+        assert_eq!(cached.lines[0].end_ms, None);
+    }
+
+    #[test]
+    fn spotify_line_ends_are_kept() {
+        let json = serde_json::json!({
+            "lyrics": {
+                "syncType": "LINE_SYNCED",
+                "lines": [{
+                    "startTimeMs": "1000",
+                    "endTimeMs": "3000",
+                    "words": "Hello world"
+                }]
+            }
+        });
+        let lyrics = from_spotify(&json).unwrap();
+        assert_eq!(lyrics.lines[0].end_ms, Some(3_000));
+        assert_eq!(lyrics.line_end(0, 9_000), Some(3_000));
     }
 
     #[test]

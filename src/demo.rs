@@ -1036,6 +1036,26 @@ fn sample_lyrics_with_words() -> crate::lyrics::Lyrics {
         .into_iter()
         .map(|(at_ms, end_ms, text)| timing(at_ms, end_ms, text))
         .collect();
+        // An echo under the tail, and the next line as the opposite voice
+        // of a duet: together they show the background sub-line and the
+        // right-set second voice in one shot.
+        line.background = vec![crate::lyrics::Line {
+            at_ms: Some(94_400),
+            end_ms: Some(96_100),
+            text: "cold in the dark".into(),
+            syllables: [
+                (94_400, 95_000, "cold "),
+                (95_000, 95_500, "in "),
+                (95_500, 96_100, "the dark"),
+            ]
+            .into_iter()
+            .map(|(at_ms, end_ms, text)| timing(at_ms, end_ms, text))
+            .collect(),
+            ..crate::lyrics::Line::default()
+        }];
+    }
+    if let Some(line) = lyrics.lines.get_mut(9) {
+        line.opposite_aligned = true;
     }
     lyrics
 }
@@ -2044,6 +2064,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             // opens the full screen view in the demo window.
             "spicy-lyrics"
             | "spicy-lyrics-timed"
+            | "spicy-lyrics-rtl"
             | "spicy-lyrics-interlude"
             | "spicy-lyrics-fullscreen-interlude"
             | "spicy-lyrics-unsynced"
@@ -2057,8 +2078,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.show_friends_panel = false;
                 app.lyrics_uri = app.now_playing().map(|now| now.uri);
                 app.lyrics_following = true;
-                let timed =
-                    surface == "spicy-lyrics-timed" || surface == "spicy-lyrics-fullscreen-timed";
+                let timed = surface == "spicy-lyrics-timed"
+                    || surface == "spicy-lyrics-fullscreen-timed"
+                    || surface == "spicy-lyrics-rtl";
                 // `-interlude` parks the view inside a long instrumental after
                 // the word-timed line, where Spicy draws its three dots.
                 let interlude = surface.contains("interlude");
@@ -2082,6 +2104,29 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                             }
                         }
                     }
+                }
+                if surface == "spicy-lyrics-rtl"
+                    && let Some(line) = lyrics.lines.get_mut(7)
+                {
+                    // The timed line in Arabic, word by word, so a shot
+                    // shows right-aligned words filling from the right.
+                    line.text = "أنا لا أريد أن أكون هنا".into();
+                    line.syllables = [
+                        (85_500, 86_200, "أنا "),
+                        (86_200, 86_600, "لا "),
+                        (86_600, 87_600, "أريد "),
+                        (87_600, 88_000, "أن "),
+                        (88_000, 88_800, "أكون "),
+                        (88_800, 89_500, "هنا"),
+                    ]
+                    .into_iter()
+                    .map(|(at_ms, end_ms, text)| crate::lyrics::Syllable {
+                        at_ms,
+                        end_ms: Some(end_ms),
+                        text: text.into(),
+                        continues: false,
+                    })
+                    .collect();
                 }
                 lyrics.synced = !unsynced;
                 // The provider credit Spicy's API requires, shown in the
@@ -3008,6 +3053,16 @@ mod tests {
         use egui::accesskit::{Action as AccessibleAction, Role};
         let (ctx, mut app) = accessible_app("now-playing-spicy-preview");
         apply_flags(&mut app, None, Some("lucid-now-playing"));
+        // A provider-supplied sync, as the word-level catalogue answers:
+        // the block must credit it wherever its words appear.
+        if let Loadable::Loaded(Some(lyrics)) = &mut app.lyrics {
+            lyrics.attribution = Some(crate::lyrics::Attribution {
+                provider: "Apple Music".into(),
+                provider_url: None,
+                uploader: None,
+                maker: None,
+            });
+        }
         let mut text = Vec::new();
         let mut tree = None;
         for frame in 0..20 {
@@ -3062,21 +3117,40 @@ mod tests {
             rows.len()
         );
         assert!(text.iter().any(|(line, _)| line == "Spicy Lyrics"));
-        let tree = tree.expect("an accessible tree");
-        let button = accessible_node(&tree, "Full screen lyrics", Role::Button);
-        accessible_frame_height(
-            &ctx,
-            &mut app,
-            vec![accessible_action(button, AccessibleAction::Click, None)],
-            1200.0,
+        assert!(
+            text.iter().any(|(line, _)| line == "Apple Music"),
+            "the block credits the lyrics provider under its words"
         );
+        let tree = tree.expect("an accessible tree");
+        // Every "Full screen lyrics" button in the tree: the player bar's
+        // wears the same label as the block's, and either may come first.
+        let buttons: Vec<egui::accesskit::NodeId> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.label() == Some("Full screen lyrics") && node.role() == Role::Button
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(!buttons.is_empty(), "an expand button is in the tree");
+        let events = buttons
+            .iter()
+            .map(|button| accessible_action(*button, AccessibleAction::Click, None))
+            .collect();
+        accessible_frame_height(&ctx, &mut app, events, 1200.0);
         assert!(
             app.lyrics_fullscreen.is_some(),
             "the block's expand control opens the full view"
         );
+        assert!(
+            app.spicy_lyrics,
+            "and it is Spicy Lyrics' full view, not the ordinary one"
+        );
 
-        // Turning the block off stops drawing its lines.
+        // Turning the block off stops drawing its lines. The column the
+        // expand opened goes too, or its masthead would read as the block.
         app.lyrics_fullscreen = None;
+        app.spicy_lyrics = false;
         app.settings.spicy_now_playing = false;
         let mut remaining = Vec::new();
         for frame in 0..3 {
@@ -3328,12 +3402,18 @@ mod tests {
         app.apply(Action::SetTheme(crate::settings::ThemeChoice::Lucid), &ctx);
         assert_eq!(app.settings.sidebar_width, 104.0);
         assert_eq!(app.settings.queue_width, 416.0);
-        app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(false));
-        let _ = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
-        assert!(!app.palette.dark, "Lucid light follows the desktop");
-        app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(true));
-        let _ = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
-        assert!(app.palette.dark, "Lucid dark follows the desktop");
+        // The appearance module and the field it feeds exist only on
+        // Linux; elsewhere the theme follows the OS through egui, so
+        // there is no desktop appearance to replay here.
+        #[cfg(target_os = "linux")]
+        {
+            app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(false));
+            let _ = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
+            assert!(!app.palette.dark, "Lucid light follows the desktop");
+            app.system_appearance = Some(crate::appearance::SystemAppearance::fixed(true));
+            let _ = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
+            assert!(app.palette.dark, "Lucid dark follows the desktop");
+        }
         app.backend.shutdown();
     }
 
@@ -6316,6 +6396,7 @@ mod tests {
     }
 
     /// Where a line of lyrics was drawn, in a frame of full screen lyrics.
+    #[cfg(feature = "milkdrop")]
     fn lyric_at(ctx: &egui::Context, app: &mut App, line: &str) -> egui::Pos2 {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

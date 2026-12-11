@@ -872,15 +872,16 @@ Spotify client. The page keeps its place. The expand button in the column,
 **F**, or the player bar's expand button goes full screen; **Esc** or the
 shrink button returns to the column, and the close button closes it.
 
-A word held for at least a second splits into letters, and each letter swells,
-lifts and glows as it is sung. Damped springs chase Spicy Lyrics' own scale,
-lift and glow curves, and the active letter pulls its neighbours with a
-distance wave, the motion Spicy Lyrics uses in the Spotify client. Each word
+A syllable held for at least a second splits into letters, and each letter swells,
+lifts and glows on its own span as it is sung. Damped springs chase Spicy Lyrics'
+own scale, lift and glow curves at its own frequencies and damping, the
+motion it uses in the Spotify client. Each word
 fills from left to right as it is sung, while the words around it stay dimmer,
-and the active line stays centred in the column. The fill edge is a soft band
-rather than a hard cut, lines further from the active one fade back the way
-the extension's depth of field sets them back, and the column keeps the
-extension's brighter upcoming lines and deeper faded ones. Pointing at a line
+and the active line stays centred in the column, a touch above centre as the
+extension sets it. The fill edge is a soft band
+rather than a hard cut, and lines further from the active one soften behind a
+growing shadow, the extension's depth of field, at the same sung and unsung
+brightness in the column and full screen alike. Pointing at a line
 brings it forward behind a rounded highlight, and a static song uses the
 smaller, lighter text the extension gives untimed lyrics. Those letter timings
 appear
@@ -890,6 +891,10 @@ Spotify and LRCLIB usually time whole lines only, so a line-synced song fills
 from top to bottom and carries a line-wide glow at its own pace, without
 invented word or letter times. A click on a line jumps there, and scrolling by
 hand pauses following. The view asks for frames only while the song plays.
+
+On a duet, the second voice is set to the opposite edge and the lead lines
+wrap narrower so the two read as separate columns; background vocals the
+source carries are drawn smaller and dimmer under the line they echo.
 
 When the words stop for three seconds or more and only the music plays, the
 column draws Spicy Lyrics' interlude: three dots that swell, lift and glow in
@@ -921,9 +926,9 @@ button closes the panel.
 Between the song's likes and queue controls and **Next in queue**, the column
 carries a compact Spicy Lyrics block: five lines around the sung one, drawn by
 the same renderer as the full view, with words filling as they are sung, the
-same letter swell and glow on the active line, and the same depth dimming on
-the lines around it. Choose a line to jump there, or its expand button to open
-the full view. **Settings > Spicy Lyrics** can hide the block, stop its animation, set
+same letter swell and glow on the active line, and the same softening shadow on
+the lines around it, credited to its provider underneath. Choose a line to jump there, or its expand button to open
+Spicy Lyrics full screen. **Settings > Spicy Lyrics** can hide the block, stop its animation, set
 the animation speed, turn the letter glow off, or replace the full-screen
 cover backdrop with plain black.
 

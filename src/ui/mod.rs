@@ -18,7 +18,7 @@ pub mod login;
 // `super::lucid` or `super::spicy_lyrics` without knowing where they live.
 pub(crate) use crate::lucid;
 pub(crate) use crate::spicy as spicy_lyrics;
-mod lyrics;
+pub(crate) mod lyrics;
 pub mod new_releases;
 mod now_playing;
 pub mod player_bar;

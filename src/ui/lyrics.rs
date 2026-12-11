@@ -685,12 +685,15 @@ fn preferred_backdrop_art(small: Option<String>, large: Option<String>) -> Optio
 
 /// How bright the brightest of the picture may stay behind the words, so a
 /// white preset reads like the dimmed art does.
+#[cfg(any(feature = "milkdrop", test))]
 const BACKDROP_GLOW: f32 = 0.2;
 /// The dimming's limits: even a dark preset's sparks stay this far under the
 /// white of the words, and a bright one is never lost altogether.
+#[cfg(any(feature = "milkdrop", test))]
 const BACKDROP_DIM: std::ops::RangeInclusive<f32> = 0.2..=0.32;
 
 /// How much of the picture's brightness to keep, for one this bright.
+#[cfg(any(feature = "milkdrop", test))]
 fn backdrop_dim(glow: f32) -> f32 {
     (BACKDROP_GLOW / glow.max(0.01)).clamp(*BACKDROP_DIM.start(), *BACKDROP_DIM.end())
 }
@@ -698,7 +701,7 @@ fn backdrop_dim(glow: f32) -> f32 {
 /// MilkDrop filling `rect`, dimmed so the words stay clear whatever it draws.
 /// `false` leaves the art: there is no picture yet, or none to be had.
 #[cfg(feature = "milkdrop")]
-fn milkdrop_backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect) -> bool {
+pub(crate) fn milkdrop_backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect) -> bool {
     use crate::milkdrop::pane::{Picture, UV};
     if !app.milkdrop_behind_lyrics() {
         return false;

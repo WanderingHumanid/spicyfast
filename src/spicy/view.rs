@@ -27,9 +27,16 @@ use crate::theme::{self, Icon};
 
 use crate::ui::widgets;
 
-/// Where the line being sung sits in the view: the reference keeps it on the
-/// vertical centre of the words column.
+/// Where the line being sung sits in the view: the vertical centre of the
+/// words column, pushed this far above it, as the reference's centre scroll
+/// offset does (60 points in every Spring view: its scroll target subtracts
+/// the offset, putting the sung line above centre).
 const SUNG_LINE_AT: f32 = 0.5;
+const SUNG_LINE_OFFSET: f32 = 60.0;
+/// Clicking a line seeks to its start less this much: Spotify fades the
+/// audio in after a seek, so landing exactly on the start swallows the
+/// first syllable. The reference compensates by default.
+const SEEK_COMPENSATION_MS: u32 = 300;
 /// How often the view repaints while a song plays but nothing is moving.
 /// While springs run, it asks for the next frame immediately, so the
 /// compositor's own clock paces the motion instead of a timer racing vsync.
@@ -40,26 +47,30 @@ const FRAME_MS: u64 = 16;
 const LINE_LEADING: f32 = 1.181_818_2;
 const WORD_LINE_GAP: f32 = 0.01;
 const SYNCED_LINE_GAP: f32 = 0.02;
-/// How opaque a sung line and a line still to come are. The main page uses
-/// 0.497 and 0.51; the right-hand sidebar keeps upcoming lines brighter and
-/// lets sung ones fall much further back (0.34 and 0.75).
+/// How opaque a sung line and a line still to come are: 0.497 and 0.51 in
+/// every view, page and sidebar alike. What the eye finally sees also
+/// carries the karaoke gradient's own alphas (see `gradient_factor`).
 const PAGE_SUNG_ALPHA: u8 = 127;
 const PAGE_UNSUNG_ALPHA: u8 = 130;
-const SIDEBAR_SUNG_ALPHA: u8 = 87;
-const SIDEBAR_UNSUNG_ALPHA: u8 = 191;
-/// How far behind the active line a line falls. Spicy's depth of field grows
-/// with the distance from the active line and stops growing after five lines;
-/// its sidebar blur is twice the page's, so the sidebar dims further.
-const DEPTH_LINES: f32 = 5.465;
-const PAGE_DEPTH_FLOOR: f32 = 0.58;
-const SIDEBAR_DEPTH_FLOOR: f32 = 0.48;
+/// Depth of field is a text shadow, not a dimming: lines away from the sung
+/// one gain a soft shadow halo growing 1.25 points per line of distance,
+/// capped where 5.465 lines would reach 6.83 points. The glyphs themselves
+/// stay sharp and at the alphas above.
+const BLUR_PER_LINE: f32 = 1.25;
+const BLUR_CAP: f32 = 6.831_25;
+/// The gradient alphas at the two ends of the karaoke sweep: fully sung
+/// words reach 0.85 of the line's opacity, untouched ones sit at the
+/// gradient's end alpha (0.5 for word-synced, 0.35 for a line-synced line).
+const GRADIENT_SUNG: f32 = 0.85;
+const GRADIENT_WORD_END: f32 = 0.5;
+const GRADIENT_LINE_END: f32 = 0.35;
 /// The karaoke fill. Words run from 0.5 to 0.85 white across their own box;
-/// a line-synced line runs from 0.35 to 0.85 down the whole line. The overlay
-/// alpha is chosen so compositing over the rest alpha lands on Spicy's 0.85.
+/// a line-synced line runs from 0.35 to 0.85 down the whole line. The
+/// resting glyphs are painted at these alphas (times the line's fade) and
+/// the overlay on top is solved per frame so the composite lands on the
+/// lit end at every fade (see `overlay_alpha`).
 const WORD_REST_ALPHA: u8 = 128;
-const WORD_FILL_ALPHA: u8 = 179;
 const LINE_REST_ALPHA: u8 = 89;
-const LINE_FILL_ALPHA: u8 = 196;
 /// The fill stop starts before the box and crosses it a little past the end,
 /// so the words are fully unsung at 0 and fully sung at 1. The visible edge is
 /// a 20% soft band, not a hard wipe.
@@ -73,20 +84,22 @@ const LINE_GLOW_DAMPING: f32 = 0.50;
 /// The letter and word animation curves, copied from Spicy Lyrics'
 /// `LetterScaleRange`, `YOffsetRange` and `GlowRange`.
 const LETTER_SCALE: &[(f32, f32)] = &[(0.0, 0.95), (0.7, 1.175), (1.0, 1.0)];
-const WORD_SCALE: &[(f32, f32)] = &[(0.0, 0.95), (0.7, 1.0505), (1.0, 1.0)];
+const WORD_SCALE: &[(f32, f32)] = &[(0.0, 0.95), (0.7, 1.04), (1.0, 1.0)];
 const LETTER_LIFT: &[(f32, f32)] = &[(0.0, 0.01), (0.9, -1.0 / 56.0), (1.0, 0.0)];
 const WORD_LIFT: &[(f32, f32)] = &[(0.0, 0.01), (0.9, -1.0 / 60.0), (1.0, 0.0)];
 const GLOW: &[(f32, f32)] = &[(0.0, 0.0), (0.15, 1.0), (0.6, 1.0), (1.0, 0.0)];
 /// Spicy Lyrics chases those curves with damped springs rather than reading
-/// them directly. These are its scale, Y offset and glow spring settings,
-/// slowed a touch so a word that passes quickly still lands with weight
-/// instead of flicking past.
-const SCALE_HZ: f32 = 0.82;
-const SCALE_DAMPING: f32 = 0.66;
-const LIFT_HZ: f32 = 1.35;
-const LIFT_DAMPING: f32 = 0.42;
-const GLOW_HZ: f32 = 1.10;
-const GLOW_DAMPING: f32 = 0.58;
+/// them directly. These are its exact Spring settings: one frequency per
+/// channel, and word letters damped differently from split letters (a
+/// letter's swell and lift settle steadier than a whole word's).
+const SCALE_HZ: f32 = 0.88;
+const WORD_SCALE_DAMPING: f32 = 0.64;
+const LETTER_SCALE_DAMPING: f32 = 0.8;
+const LIFT_HZ: f32 = 1.45;
+const WORD_LIFT_DAMPING: f32 = 0.52;
+const LETTER_LIFT_DAMPING: f32 = 0.75;
+const GLOW_HZ: f32 = 1.18;
+const GLOW_DAMPING: f32 = 0.56;
 /// A pause in the vocals at least this long becomes Spicy's interlude: three
 /// dots that swell and lift in turn while only the music plays.
 const INTERLUDE_GAP_MS: u32 = 3_000;
@@ -281,10 +294,34 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
         .frame(Frame::new().fill(Color32::BLACK))
         .show(ui, |ui| {
             let rect = ui.max_rect();
-            if app.settings.spicy_fullscreen_backdrop {
-                backdrop(app, ui, rect);
-            } else {
-                ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+            theme::apply_local(ui, &theme::Palette::dark());
+            // MilkDrop behind the words when the existing opt-in asks for
+            // it, exactly as behind the ordinary full-screen lyrics; the
+            // cover backdrop (or black) is the fallback.
+            #[cfg(feature = "milkdrop")]
+            let milkdrop_backdrop = crate::ui::lyrics::milkdrop_backdrop(app, ui, rect);
+            #[cfg(not(feature = "milkdrop"))]
+            let milkdrop_backdrop = false;
+            if !milkdrop_backdrop {
+                if app.settings.spicy_fullscreen_backdrop {
+                    backdrop(app, ui, rect);
+                } else {
+                    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+                }
+            }
+            // Clicking the empty backdrop is MilkDrop's switch, as it is
+            // behind the ordinary full-screen lyrics. Everything drawn
+            // after this (header, lines) takes its own clicks first.
+            #[cfg(feature = "milkdrop")]
+            if ui
+                .interact(
+                    rect,
+                    ui.scope_id().with("spicy-lyrics-backdrop"),
+                    Sense::click(),
+                )
+                .clicked()
+            {
+                app.actions.push(Action::ToggleLyricsMilkdrop);
             }
             header(app, ui, rect);
             let top = rect.top() + theme::titlebar_inset(ui.ctx()) + 84.0;
@@ -427,13 +464,15 @@ fn backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let art = app
         .now_playing()
         .and_then(|now| now.art_url.or(now.art_small));
-    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let painter = ui.painter().with_clip_rect(rect);
     match app
         .lyrics_backdrop
         .texture(ui.ctx(), app.backend.art(), art.as_deref())
     {
         Some(texture) => {
+            // Cover-cropped like the reference's full-bleed art: a square
+            // cover fills a wide window by its edges, never stretched.
+            let uv = cover_uv(rect.size(), texture.resolution_vec2());
             painter.image(texture.id(), rect, uv, Color32::from_gray(200));
         }
         None => {
@@ -466,6 +505,17 @@ fn backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
         Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22),
         Color32::TRANSPARENT,
     );
+}
+
+/// The `uv` window that fills `view` with `image` without stretching it.
+fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
+    let ratio = (view.x / view.y.max(1.0)) / (image.x / image.y.max(1.0));
+    let size = if ratio > 1.0 {
+        vec2(1.0, 1.0 / ratio)
+    } else {
+        vec2(ratio, 1.0)
+    };
+    Rect::from_center_size(pos2(0.5, 0.5), size)
 }
 
 fn header(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
@@ -550,15 +600,15 @@ fn inner(rect: Rect) -> Rect {
     )
 }
 
-/// Spicy's type scale: 7cqw of the lyrics column, floored at 2.1rem in the
-/// sidebar and 1.85rem on the full page, capped at 3.5rem. Static lyrics are
-/// deliberately smaller and lighter: 5cqw, clamped between 0.8 and 2.5rem.
-fn lyric_size(width: f32, fullscreen: bool, synced: bool) -> f32 {
+/// Spicy's type scale: 7cqw of the lyrics column, floored at 1.85rem and
+/// capped at 3.5rem, in the sidebar and on the full page alike. Static
+/// lyrics are deliberately smaller and lighter: 5cqw, clamped between 0.8
+/// and 2.5rem.
+fn lyric_size(width: f32, _fullscreen: bool, synced: bool) -> f32 {
     if !synced {
         return (width * 0.05).clamp(12.8, 40.0);
     }
-    let floor = if fullscreen { 29.6 } else { 33.6 };
-    (width * 0.07).clamp(floor, 56.0)
+    (width * 0.07).clamp(29.6, 56.0)
 }
 
 /// The space after each line, in the container-relative units Spicy uses.
@@ -572,28 +622,61 @@ fn line_gap(width: f32, synced: bool, word_synced: bool) -> f32 {
         }
 }
 
-/// How far a line falls back behind the active one, as a multiplier on its
-/// opacity.
-///
-/// Spicy blurs by distance from the active line, which egui cannot do to one
-/// line's glyphs without an offscreen pass. Drawing the line once and dimming
-/// it by the same distance keeps the depth ordering and costs one draw per
-/// glyph; repeating a glyph to fake the gaussian reads as a halo and multiplies
-/// the draw count for every line on screen.
-fn line_depth(index: usize, active: Option<usize>, fullscreen: bool) -> f32 {
-    let Some(active) = active else {
-        return 1.0;
-    };
-    if index == active {
-        return 1.0;
-    }
-    let floor = if fullscreen {
-        PAGE_DEPTH_FLOOR
+/// The shadow-halo radius for a line `distance` lines from the sung one:
+/// 1.25 points per line, capped. Zero for the sung line itself.
+fn blur_amount(distance: usize) -> f32 {
+    (BLUR_PER_LINE * distance as f32).min(BLUR_CAP)
+}
+
+/// The scale a resting word is painted at. A word-synced line's words rest
+/// where their own springs settle: unsung at the curve's start (0.95),
+/// sung-through at its end (1.0), so a word keeps its size across
+/// deactivation instead of shrinking 5% in a frame. A line-synced line
+/// rides its line spring instead.
+fn inactive_word_scale(precise: bool, sung_past: bool, line_scale: f32) -> f32 {
+    if precise {
+        if sung_past {
+            spline(WORD_SCALE, 1.0)
+        } else {
+            spline(WORD_SCALE, 0.0)
+        }
     } else {
-        SIDEBAR_DEPTH_FLOOR
-    };
-    let ramp = (index.abs_diff(active) as f32 / DEPTH_LINES).min(1.0);
-    1.0 - (1.0 - floor) * ramp
+        line_scale
+    }
+}
+
+/// How far a duet row shifts right so its end hugs the column's right edge.
+fn duet_shift(width: f32, row_end: f32) -> f32 {
+    (width - row_end).max(0.0)
+}
+
+/// The gradient alpha a whole resting line is painted at, as a fraction of
+/// the line's own opacity: a sung-through line's words all sit at the lit
+/// end of the sweep, a coming line's at the sweep's resting end.
+fn gradient_factor(precise: bool, sung: bool) -> f32 {
+    if sung {
+        GRADIENT_SUNG
+    } else if precise {
+        GRADIENT_WORD_END
+    } else {
+        GRADIENT_LINE_END
+    }
+}
+
+/// The overlay alpha that, composited over a resting glyph at
+/// `rest * fade`, lands exactly on the lit end `filled * fade` of the
+/// sweep, at every point of the line's fade rather than only at its end:
+/// `1 - (1 - a)(1 - b) = filled * fade` solved for `b`.
+fn overlay_alpha(rest: f32, filled: f32, fade: f32) -> u8 {
+    let under = (rest * fade).clamp(0.0, 1.0);
+    let over = ((filled * fade - under) / (1.0 - under).max(0.01)).clamp(0.0, 1.0);
+    (over * 255.0).round() as u8
+}
+
+/// Where a click on a line seeks: its start, less the seek-fade
+/// compensation.
+fn seek_target(at_ms: u32) -> u32 {
+    at_ms.saturating_sub(SEEK_COMPENSATION_MS)
 }
 
 /// A stretch of music with no words: Spicy draws three dots through it, each
@@ -607,17 +690,20 @@ struct Interlude {
 }
 
 /// When the line at `index` stops being sung. A source with syllable end
-/// times says so itself. A line-synced source runs to the next line, so it has
-/// no gap to find and no interlude: there is nothing to tell a breath from a
+/// times says so itself, and so does a source that ends the line: either
+/// may leave a gap before the next line that only the music fills. A
+/// line-synced source carrying neither runs to the next line, so it has no
+/// gap to find and no interlude: there is nothing to tell a breath from a
 /// long instrumental.
 fn vocal_end(lyrics: &Lyrics, index: usize) -> Option<u32> {
     let line = lyrics.lines.get(index)?;
     let start = line.at_ms?;
-    let end = line
+    let syllable_end = line
         .syllables
         .iter()
         .filter_map(|syllable| syllable.end_ms)
-        .max()?;
+        .max();
+    let end = syllable_end.into_iter().chain(line.end_ms).max()?;
     (end > start).then_some(end)
 }
 
@@ -687,6 +773,16 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How visible a row centred at `centre_y` is inside `viewport` in full
+/// screen, where the reference's mask (and our hand-rolled fade, since
+/// egui's own would paint a band over the art) fades rows out over the
+/// outer 96 points at each edge.
+fn edge_fade_at(viewport: Rect, centre_y: f32) -> f32 {
+    let edge =
+        ((centre_y - viewport.top()).min(viewport.bottom() - centre_y) / 96.0).clamp(0.0, 1.0);
+    smoothstep(edge)
+}
+
 /// Whether the playhead is in the interlude, so the row belongs in the sheet
 /// at all. A pause the words have not reached yet takes no room.
 fn interlude_shown(interlude: &Interlude, position: u32) -> bool {
@@ -726,6 +822,7 @@ fn draw_interlude(
     position: u32,
     ordinal: usize,
     interlude: &Interlude,
+    glow_on: bool,
     motion: &mut Motion,
     spring_dt: f32,
 ) -> Rect {
@@ -780,19 +877,46 @@ fn draw_interlude(
         if alpha == 0 {
             continue;
         }
-        // The same soft halo the words get: wide, faint discs behind the dot.
-        if glow > 0.02 {
-            let halo = (glow.clamp(0.0, 1.0) * 55.0 * group) as u16;
-            for (spread, share) in [(1.9, 2u16), (1.5, 3), (1.15, 4)] {
-                let halo_alpha = (halo / share) as u8;
-                if halo_alpha == 0 {
-                    continue;
+        // The same soft shadow the words get, as ring copies of the dot
+        // itself: reaching 90% white in total at the peak of its turn,
+        // blurred 4 to 10 points out, as the reference shadows its dots.
+        // Flat stacked discs would read as one bright blob instead.
+        if glow > 0.02 && glow_on {
+            let glow = glow.clamp(0.0, 1.0);
+            let blur = 4.0 + 6.0 * glow;
+            let shadow_alpha = (glow * 0.9 * 255.0 * group / 16.0).round() as u8;
+            if shadow_alpha > 0 {
+                for ring in [1.0, 0.66] {
+                    let r = blur * ring;
+                    for offset in [
+                        vec2(-r, 0.0),
+                        vec2(r, 0.0),
+                        vec2(0.0, -r),
+                        vec2(0.0, r),
+                        vec2(
+                            -r * std::f32::consts::FRAC_1_SQRT_2,
+                            -r * std::f32::consts::FRAC_1_SQRT_2,
+                        ),
+                        vec2(
+                            r * std::f32::consts::FRAC_1_SQRT_2,
+                            r * std::f32::consts::FRAC_1_SQRT_2,
+                        ),
+                        vec2(
+                            -r * std::f32::consts::FRAC_1_SQRT_2,
+                            r * std::f32::consts::FRAC_1_SQRT_2,
+                        ),
+                        vec2(
+                            r * std::f32::consts::FRAC_1_SQRT_2,
+                            -r * std::f32::consts::FRAC_1_SQRT_2,
+                        ),
+                    ] {
+                        painter.circle_filled(
+                            pos2(x, y) + offset,
+                            radius * scale,
+                            with_alpha(text_color, shadow_alpha),
+                        );
+                    }
                 }
-                painter.circle_filled(
-                    pos2(x, y),
-                    radius * scale * spread,
-                    with_alpha(text_color, halo_alpha),
-                );
             }
         }
         painter.circle_filled(pos2(x, y), radius * scale, with_alpha(text_color, alpha));
@@ -864,6 +988,12 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
             )
             .clicked()
             {
+                // The full view this expands into is Spicy's own, so the
+                // column flag goes on first: fullscreen without it would
+                // open the ordinary lyrics view instead.
+                if !app.spicy_lyrics {
+                    app.actions.push(Action::ToggleSpicyLyrics);
+                }
                 app.actions.push(Action::SetLyricsFullscreen(true));
             }
         });
@@ -880,19 +1010,29 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
             return;
         }
     };
-    let Some(active) = lyrics.active_line(position) else {
+    let active = lyrics.active_line(position);
+    let interludes = interludes(&lyrics);
+    let intro = interludes
+        .iter()
+        .enumerate()
+        .find(|(_, iv)| iv.after.is_none() && interlude_shown(iv, position));
+    if active.is_none() && intro.is_none() {
         theme::subtle(
             ui,
             palette,
             &gettext(app.locale, "No timed lyrics for this track."),
         );
         return;
-    };
+    }
     // Keep the sung line inside a full window near the song's end instead of
-    // leaving the block mostly empty there.
-    let start = active
-        .saturating_sub(1)
-        .min(lyrics.lines.len().saturating_sub(NOW_PLAYING_LINES));
+    // leaving the block mostly empty there. Before the first line the
+    // window is the song's opening, dots and all.
+    let start = match active {
+        Some(active) => active
+            .saturating_sub(1)
+            .min(lyrics.lines.len().saturating_sub(NOW_PLAYING_LINES)),
+        None => 0,
+    };
     let end = (start + NOW_PLAYING_LINES).min(lyrics.lines.len());
     let width = ui.available_width();
     let word_synced = lyrics.lines.iter().any(|line| !line.syllables.is_empty());
@@ -917,7 +1057,26 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     } else {
         palette.text
     };
-    let mut measure = Measure::default();
+    let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
+    if start == 0
+        && let Some((ordinal, interlude)) = intro
+    {
+        draw_interlude(
+            ui,
+            text_color,
+            left,
+            width,
+            size,
+            position,
+            ordinal,
+            interlude,
+            app.settings.spicy_glow,
+            &mut motion,
+            spring_dt,
+        );
+        ui.add_space(gap);
+    }
+    let has_duet = lyrics.lines.iter().any(|line| line.opposite_aligned);
     for (index, line) in lyrics.lines.iter().enumerate().take(end).skip(start) {
         draw_line(
             app,
@@ -931,14 +1090,64 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
             width,
             size,
             text_color,
-            index == active,
-            line_depth(index, Some(active), false),
-            SIDEBAR_SUNG_ALPHA,
-            SIDEBAR_UNSUNG_ALPHA,
-            &mut measure,
+            active == Some(index),
+            active,
+            has_duet,
             &mut motion,
         );
+        for (bg_index, bg) in line.background.iter().enumerate() {
+            draw_background_line(
+                app,
+                ui,
+                line,
+                bg,
+                index,
+                bg_index,
+                position,
+                now.duration_ms,
+                left,
+                width,
+                size,
+                text_color,
+                has_duet,
+                &mut motion,
+                spring_dt,
+            );
+        }
         ui.add_space(gap);
+        if let Some((ordinal, interlude)) = interludes
+            .iter()
+            .enumerate()
+            .find(|(_, iv)| iv.after == Some(index) && interlude_shown(iv, position))
+        {
+            draw_interlude(
+                ui,
+                text_color,
+                left,
+                width,
+                size,
+                position,
+                ordinal,
+                interlude,
+                app.settings.spicy_glow,
+                &mut motion,
+                spring_dt,
+            );
+            ui.add_space(gap);
+        }
+    }
+    motion.dots.retain(|(ordinal, _), _| {
+        interludes
+            .get(*ordinal as usize)
+            .is_some_and(|iv| interlude_shown(iv, position))
+    });
+    // Word springs belong to the sung line only; keeping a dead line's
+    // unsettled springs around would ask for frames forever.
+    motion
+        .springs
+        .retain(|(line, _, _), _| active == Some(*line as usize));
+    if let Some(attribution) = lyrics.attribution.as_ref() {
+        widgets::lyrics_attribution(app, ui, attribution, 11.0, palette);
     }
     let animating = motion.animating();
     ui.ctx()
@@ -1052,42 +1261,40 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
     let size = lyric_size(width, fullscreen, lyrics.synced);
     let word_synced = lyrics.lines.iter().any(|line| !line.syllables.is_empty());
     let gap = line_gap(width, lyrics.synced, word_synced);
-    let (sung_alpha, unsung_alpha) = if fullscreen {
-        (PAGE_SUNG_ALPHA, PAGE_UNSUNG_ALPHA)
-    } else {
-        (SIDEBAR_SUNG_ALPHA, SIDEBAR_UNSUNG_ALPHA)
-    };
+    let has_duet = lyrics.lines.iter().any(|line| line.opposite_aligned);
     let manual_scroll = ui.rect_contains_pointer(viewport)
         && ui.input(|input| {
             input.smooth_scroll_delta.y != 0.0
                 || (input.pointer.primary_down() && input.pointer.delta().y != 0.0)
         });
     let following = app.lyrics_following && !manual_scroll;
-    // Keep re-asserting the active line while following. The first layout can
-    // still be settling when a line changes, and a one-shot scroll would stay
-    // a row or two behind it.
     let follow = following;
     let animation = crate::motion::scroll(ui.ctx(), 0.45);
     // egui's edge fade paints the panel's fill over the scroll edge. On the
     // full-screen art backdrop that becomes an opaque black band, so the
     // full-screen view opts out and keeps Spicy's clean edge.
     ui.spacing_mut().scroll.fade.strength = if fullscreen { 0.0 } else { 0.6 };
+    // The floating thumb the theme styles (dormant until the area is
+    // hovered or scrolled, then halfway white) rides over the lines' 5cqw
+    // right padding, as the reference's auto-hiding thumb does.
     egui::ScrollArea::vertical()
-        .id_salt(("spicy-lyrics-scroll", &now.uri))
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .id_salt(("spicy-lyrics-scroll", &now.uri, fullscreen))
         .auto_shrink([false, false])
         .show(&mut ui, |ui| {
+            let top_rect =
+                Rect::from_min_size(pos2(column.left(), ui.cursor().min.y), vec2(1.0, 1.0));
             // Room for the first line to sit where a sung line sits, and for
             // the last to rise to it.
             let padding = if lyrics.synced {
-                (viewport.height() * SUNG_LINE_AT - size).max(12.0)
+                (viewport.height() * SUNG_LINE_AT - SUNG_LINE_OFFSET - size).max(12.0)
             } else {
                 12.0
             };
             ui.add_space(padding);
-            let mut measure = Measure::default();
-            let mut active_rect = None;
-            let spring_dt = motion.dt * app.settings.spicy_motion.scale();
+            // The row the view follows, with its scroll key: a line's index,
+            // or -2 minus an interlude's ordinal while only music plays.
+            let mut active_target: Option<(Rect, i32)> = None;
+            let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
             // Only the pause the words are in takes a row; one later in the
             // song would otherwise sit in the sheet as a blank stretch.
             let interlude_at = |after: Option<usize>| {
@@ -1101,61 +1308,123 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
                 if index == 0
                     && let Some((ordinal, interlude)) = interlude_at(None)
                 {
-                    let rect = draw_interlude(
-                        ui,
-                        Color32::WHITE,
-                        column.left(),
-                        width,
-                        size,
-                        now.position_ms,
-                        ordinal,
-                        interlude,
-                        &mut motion,
-                        spring_dt,
-                    );
-                    active_rect = Some(rect);
+                    let fade = if fullscreen {
+                        edge_fade_at(viewport, ui.cursor().top() + size * 0.6)
+                    } else {
+                        1.0
+                    };
+                    let rect = ui
+                        .scope(|ui| {
+                            ui.multiply_opacity(fade);
+                            draw_interlude(
+                                ui,
+                                Color32::WHITE,
+                                column.left(),
+                                width,
+                                size,
+                                now.position_ms,
+                                ordinal,
+                                interlude,
+                                app.settings.spicy_glow,
+                                &mut motion,
+                                spring_dt,
+                            )
+                        })
+                        .inner;
+                    active_target = Some((rect, -2 - ordinal as i32));
                 }
                 let is_active = active == Some(index);
-                let depth = line_depth(index, active, fullscreen);
-                let rect = draw_line(
-                    app,
-                    ui,
-                    &lyrics,
-                    index,
-                    line,
-                    now.position_ms,
-                    now.duration_ms,
-                    column.left(),
-                    width,
-                    size,
-                    Color32::WHITE,
-                    is_active,
-                    depth,
-                    sung_alpha,
-                    unsung_alpha,
-                    &mut measure,
-                    &mut motion,
-                );
+                // Full screen has no scroll fade of its own (egui's would
+                // paint a black band over the art), so lines fade out by
+                // hand as they cross the top and bottom edges, as the
+                // reference's mask fades them.
+                let edge_fade = if fullscreen {
+                    edge_fade_at(viewport, ui.cursor().top() + size * 0.6)
+                } else {
+                    1.0
+                };
+                let rect = ui
+                    .scope(|ui| {
+                        ui.multiply_opacity(edge_fade);
+                        draw_line(
+                            app,
+                            ui,
+                            &lyrics,
+                            index,
+                            line,
+                            now.position_ms,
+                            now.duration_ms,
+                            column.left(),
+                            width,
+                            size,
+                            Color32::WHITE,
+                            is_active,
+                            active,
+                            has_duet,
+                            &mut motion,
+                        )
+                    })
+                    .inner;
                 if is_active {
-                    active_rect = Some(rect);
+                    active_target = Some((rect, index as i32));
+                }
+                // Background vocals sit tight under their lead, inside
+                // the gap that follows it.
+                for (bg_index, bg) in line.background.iter().enumerate() {
+                    let fade = if fullscreen {
+                        edge_fade_at(viewport, ui.cursor().top() + size * 0.45)
+                    } else {
+                        1.0
+                    };
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(fade);
+                        draw_background_line(
+                            app,
+                            ui,
+                            line,
+                            bg,
+                            index,
+                            bg_index,
+                            now.position_ms,
+                            now.duration_ms,
+                            column.left(),
+                            width,
+                            size,
+                            Color32::WHITE,
+                            has_duet,
+                            &mut motion,
+                            spring_dt,
+                        );
+                    });
                 }
                 ui.add_space(gap);
                 // An instrumental stretch is its own row, and the row the view
                 // follows while only the music plays.
                 if let Some((ordinal, interlude)) = interlude_at(Some(index)) {
-                    let rect = draw_interlude(
-                        ui,
-                        Color32::WHITE,
-                        column.left(),
-                        width,
-                        size,
-                        now.position_ms,
-                        ordinal,
-                        interlude,
-                        &mut motion,
-                        spring_dt,
-                    );
-                    active_rect = Some(rect);
+                    let fade = if fullscreen {
+                        edge_fade_at(viewport, ui.cursor().top() + size * 0.6)
+                    } else {
+                        1.0
+                    };
+                    let rect = ui
+                        .scope(|ui| {
+                            ui.multiply_opacity(fade);
+                            draw_interlude(
+                                ui,
+                                Color32::WHITE,
+                                column.left(),
+                                width,
+                                size,
+                                now.position_ms,
+                                ordinal,
+                                interlude,
+                                app.settings.spicy_glow,
+                                &mut motion,
+                                spring_dt,
+                            )
+                        })
+                        .inner;
+                    active_target = Some((rect, -2 - ordinal as i32));
                 }
             }
             // A pause that has passed, or not arrived, keeps no dot springs:
@@ -1186,14 +1455,36 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
                     animation,
                 );
             }
-            ui.add_space((viewport.height() * (1.0 - SUNG_LINE_AT)).max(60.0));
+            // Word springs of lines that are no longer sung are dropped:
+            // nothing steps them again, and an unsettled one would keep
+            // asking for frames long after its line passed.
+            motion
+                .springs
+                .retain(|(line, _, _), _| active == Some(*line as usize));
+            ui.add_space((viewport.height() * (1.0 - SUNG_LINE_AT) + SUNG_LINE_OFFSET).max(60.0));
             // Scroll only after the lines, credits and bottom spacer are all
             // allocated, so the target is never clamped to the content built
             // so far. That clamp is what kept the active line above centre.
-            if let Some(rect) = active_rect
-                && follow
-            {
-                show_sung_line(ui, rect, Some(animation), SUNG_LINE_AT);
+            // Once per row (and per window size), not every frame: a fresh
+            // 0.45s glide every frame would chase its own tail.
+            if follow {
+                let key = (
+                    active_target.map_or(-1, |(_, marker)| marker),
+                    viewport.width().round() as u32,
+                    viewport.height().round() as u32,
+                );
+                if motion.scrolled != Some(key) {
+                    motion.scrolled = Some(key);
+                    match active_target {
+                        Some((rect, _)) => show_sung_line(ui, rect, Some(animation), SUNG_LINE_AT),
+                        None if lyrics.synced => {
+                            ui.scroll_to_rect_animation(top_rect, Some(Align::Min), animation)
+                        }
+                        None => {}
+                    }
+                }
+            } else {
+                motion.scrolled = None;
             }
         });
     let animating = motion.animating();
@@ -1230,8 +1521,12 @@ struct SpicyGlyph {
     pos: Pos2,
     halo_pos: Pos2,
     halo_alpha: u8,
+    halo_radius: f32,
     fill: f32,
     vertical: bool,
+    /// The fill sweeps in from the right edge, as it does on a
+    /// right-to-left line.
+    from_right: bool,
     rest_alpha: u8,
     fill_alpha: u8,
 }
@@ -1244,8 +1539,10 @@ fn push_glyph(
     font: FontId,
     center: Pos2,
     halo_alpha: u8,
+    halo_radius: f32,
     fill: f32,
     vertical: bool,
+    from_right: bool,
     rest_alpha: u8,
     fill_alpha: u8,
 ) {
@@ -1270,8 +1567,10 @@ fn push_glyph(
         pos,
         halo_pos,
         halo_alpha,
+        halo_radius,
         fill,
         vertical,
+        from_right,
         rest_alpha,
         fill_alpha,
     });
@@ -1284,6 +1583,27 @@ fn with_alpha(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
+/// A word box's settled fill, its soft band width and its edge, sweeping
+/// in from the left ordinarily and from the right on a right-to-left line
+/// (the reference runs its gradient at −90° there).
+fn horizontal_fill(rect: Rect, fill: f32, from_right: bool) -> (Rect, f32, f32) {
+    if from_right {
+        let edge = (rect.right() - rect.width() * fill).clamp(rect.left(), rect.right());
+        (
+            Rect::from_min_max(pos2(edge, rect.top()), rect.max),
+            rect.width() * FILL_BAND,
+            edge,
+        )
+    } else {
+        let edge = (rect.left() + rect.width() * fill).clamp(rect.left(), rect.right());
+        (
+            Rect::from_min_max(rect.min, pos2(edge, rect.bottom())),
+            rect.width() * FILL_BAND,
+            edge,
+        )
+    }
+}
+
 fn paint_glyphs(
     painter: &egui::Painter,
     glyphs: &[SpicyGlyph],
@@ -1291,34 +1611,53 @@ fn paint_glyphs(
     line_fill_y: f32,
     clip: Rect,
 ) {
-    // Same-size copies at the edge of a small disc make a soft shadow behind
-    // the glyph. A larger second galley reads as a duplicate word, not glow.
+    // Same-size copies on two rings out to the halo radius make the soft
+    // shadow behind the glyph: the glow the sung word wears, and the
+    // depth-of-field shadow a resting line gains with its distance from
+    // the sung one. A larger second galley would read as a duplicate word,
+    // not a shadow. Offscreen glyphs pay for no shadow at all.
     for glyph in glyphs
         .iter()
         .filter_map(|glyph| glyph.halo.as_ref().map(|halo| (glyph, halo)))
     {
-        let alpha = (u16::from(glyph.0.halo_alpha) / 8).max(1) as u8;
-        for offset in [
-            vec2(-3.0, 0.0),
-            vec2(3.0, 0.0),
-            vec2(0.0, -3.0),
-            vec2(0.0, 3.0),
-            vec2(-2.0, -2.0),
-            vec2(2.0, 2.0),
-            vec2(-2.0, 2.0),
-            vec2(2.0, -2.0),
-        ] {
-            painter.galley(
-                glyph.0.halo_pos + offset,
-                glyph.1.clone(),
-                with_alpha(color, alpha),
-            );
+        let bounds =
+            Rect::from_min_size(glyph.0.halo_pos, glyph.1.size()).expand(glyph.0.halo_radius);
+        if !bounds.intersects(clip) {
+            continue;
+        }
+        for (ring, weight) in [(1.0, 0.45), (0.66, 0.7), (0.33, 1.35)] {
+            let alpha = (f32::from(glyph.0.halo_alpha) * weight / 24.0).max(1.0) as u8;
+            let r = glyph.0.halo_radius * ring;
+            for offset in [
+                vec2(-r, 0.0),
+                vec2(r, 0.0),
+                vec2(0.0, -r),
+                vec2(0.0, r),
+                vec2(
+                    -r * std::f32::consts::FRAC_1_SQRT_2,
+                    -r * std::f32::consts::FRAC_1_SQRT_2,
+                ),
+                vec2(
+                    r * std::f32::consts::FRAC_1_SQRT_2,
+                    r * std::f32::consts::FRAC_1_SQRT_2,
+                ),
+                vec2(
+                    -r * std::f32::consts::FRAC_1_SQRT_2,
+                    r * std::f32::consts::FRAC_1_SQRT_2,
+                ),
+                vec2(
+                    r * std::f32::consts::FRAC_1_SQRT_2,
+                    -r * std::f32::consts::FRAC_1_SQRT_2,
+                ),
+            ] {
+                painter.galley(
+                    glyph.0.halo_pos + offset,
+                    glyph.1.clone(),
+                    with_alpha(color, alpha),
+                );
+            }
         }
     }
-    // One draw per glyph. Spicy blurs inactive lines as a depth-of-field
-    // effect; here the same distance falloff is carried by the line's alpha
-    // (see `line_depth`), because repeating a glyph to fake a gaussian reads
-    // as a halo and multiplies the draw count for every line on screen.
     for glyph in glyphs {
         painter.galley(
             glyph.pos,
@@ -1341,12 +1680,7 @@ fn paint_glyphs(
                 edge,
             )
         } else {
-            let edge = (rect.left() + rect.width() * glyph.fill).clamp(rect.left(), rect.right());
-            (
-                Rect::from_min_max(rect.min, pos2(edge, rect.bottom())),
-                rect.width() * FILL_BAND,
-                edge,
-            )
+            horizontal_fill(rect, glyph.fill, glyph.from_right)
         };
         let solid = solid.intersect(rect).intersect(clip);
         if solid.width() > 0.0 && solid.height() > 0.0 {
@@ -1367,6 +1701,11 @@ fn paint_glyphs(
                 Rect::from_min_max(
                     pos2(rect.left(), edge + band * from),
                     pos2(rect.right(), edge + band * to),
+                )
+            } else if glyph.from_right {
+                Rect::from_min_max(
+                    pos2(edge - band * to, rect.top()),
+                    pos2(edge - band * from, rect.bottom()),
                 )
             } else {
                 Rect::from_min_max(
@@ -1396,7 +1735,9 @@ fn paint_glyphs(
 }
 
 /// Font advances reused across a line and between lines with the same size.
-#[derive(Default)]
+/// Kept in the view's `Motion`, so the caches survive from frame to frame
+/// instead of measuring every word again each repaint.
+#[derive(Clone, Default)]
 struct Measure {
     size: f32,
     advances: HashMap<char, f32>,
@@ -1471,10 +1812,22 @@ struct Springs {
 }
 
 impl Springs {
-    fn idle() -> Self {
+    /// A word's springs at rest: dimensionless lift, as the word path
+    /// steps it and scales by the lyric size afterwards.
+    fn word() -> Self {
+        Self {
+            scale: Spring::new(spline(WORD_SCALE, 0.0)),
+            lift: Spring::new(spline(WORD_LIFT, 0.0)),
+            glow: Spring::new(0.0),
+        }
+    }
+
+    /// A split letter's springs at rest: lift in points, at the letter
+    /// path's own twice-size scaling.
+    fn letter(size: f32) -> Self {
         Self {
             scale: Spring::new(spline(LETTER_SCALE, 0.0)),
-            lift: Spring::new(spline(LETTER_LIFT, 0.0)),
+            lift: Spring::new(spline(LETTER_LIFT, 0.0) * size * 2.0),
             glow: Spring::new(0.0),
         }
     }
@@ -1482,7 +1835,7 @@ impl Springs {
 
 impl Default for Springs {
     fn default() -> Self {
-        Self::idle()
+        Self::word()
     }
 }
 
@@ -1543,6 +1896,11 @@ struct Motion {
     springs: HashMap<(u32, u32, u32), Springs>,
     lines: HashMap<u32, LineSprings>,
     dots: HashMap<(u32, u32), DotSprings>,
+    measure: Measure,
+    /// The scroll target last asserted, as (row, width, height): the sung
+    /// row's index, negated past -1 for an interlude's ordinal. A line
+    /// change scrolls once instead of chasing its target every frame.
+    scrolled: Option<(i32, u32, u32)>,
 }
 
 impl Motion {
@@ -1554,6 +1912,8 @@ impl Motion {
             self.springs.clear();
             self.lines.clear();
             self.dots.clear();
+            self.measure = Measure::default();
+            self.scrolled = None;
             self.last_frame = Some(now);
             self.dt = 0.0;
             return;
@@ -1575,14 +1935,6 @@ impl Motion {
                 .any(|line| line.alpha.moving() || line.scale.moving())
             || self.dots.values().any(DotSprings::moving)
     }
-}
-
-fn proximity(distance: f32) -> f32 {
-    1.0 / (1.0 + distance.powf(2.8))
-}
-
-fn glow_proximity(distance: f32) -> f32 {
-    1.0 / (1.0 + 0.9 * distance)
 }
 
 impl Measure {
@@ -1626,6 +1978,177 @@ impl Measure {
     }
 }
 
+/// A background vocal sung under its lead line: three quarters of the
+/// lyric size at weight 600, its gradient running only from 0.3 to 0.6
+/// white, tight under the lead it echoes. Its words fill and glow on
+/// their own spans; a click seeks to the lead's start, as a lead word
+/// click does.
+#[allow(clippy::too_many_arguments)]
+fn draw_background_line(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    lead: &crate::lyrics::Line,
+    bg: &crate::lyrics::Line,
+    index: usize,
+    bg_index: usize,
+    position: u32,
+    duration: u32,
+    left: f32,
+    width: f32,
+    size: f32,
+    text_color: Color32,
+    has_duet: bool,
+    motion: &mut Motion,
+    spring_dt: f32,
+) -> Rect {
+    let at = bg.at_ms.unwrap_or(0);
+    let sung_past = position >= bg.end_ms.unwrap_or(at);
+    let singing = position >= at && !sung_past;
+    let temp = Lyrics {
+        lines: vec![bg.clone()],
+        synced: true,
+        instrumental: false,
+        attribution: None,
+    };
+    let rtl = crate::bidi::is_rtl(&bg.text);
+    let units = temp.units(0, duration);
+    let units = if rtl {
+        group_word_fragments(units)
+    } else {
+        units
+    };
+    if units.is_empty() {
+        return Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(width, 0.0));
+    }
+    let bg_size = size * 0.75;
+    let layout_font = theme::semibold(bg_size);
+    let text_width = if has_duet && !rtl {
+        width * 0.85
+    } else {
+        width * 0.95
+    };
+    let duet = lead.opposite_aligned && !rtl;
+    let mut x = 0.0;
+    let mut row = 0u32;
+    let mut layout: Vec<(usize, f32, f32, u32)> = Vec::with_capacity(units.len());
+    for (unit_index, unit) in units.iter().enumerate() {
+        let w = motion.measure.word(ui, &layout_font, bg_size, &unit.text);
+        let gap = if unit.space_before && !layout.is_empty() {
+            motion.measure.advance(ui, &layout_font, bg_size, '0') * 0.32
+        } else {
+            0.0
+        };
+        if x > 0.0 && x + gap + w > text_width {
+            row += 1;
+            x = 0.0;
+            layout.push((unit_index, 0.0, w, row));
+            x += w;
+            continue;
+        }
+        layout.push((unit_index, x + gap, w, row));
+        x += gap + w;
+    }
+    if rtl {
+        for (_, slot_x, slot_w, _) in &mut layout {
+            *slot_x = text_width - *slot_x - *slot_w;
+        }
+    }
+    if duet {
+        let mut rows: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
+        for (_, slot_x, slot_w, r) in &layout {
+            let end = rows.entry(*r).or_insert(0.0);
+            *end = end.max(*slot_x + *slot_w);
+        }
+        for (_, slot_x, _, r) in &mut layout {
+            *slot_x += duet_shift(width, rows[r]);
+        }
+    }
+    let line_height = bg_size * LINE_LEADING;
+    let (slot, _) = ui.allocate_exact_size(
+        vec2(width, row as f32 * line_height + line_height),
+        Sense::hover(),
+    );
+    let rect = Rect::from_min_size(pos2(left, slot.top()), slot.size());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("spicy-bg-line", index, bg_index)),
+        Sense::click(),
+    );
+    // The sub-line's own fade between its states, on the lead fade's terms.
+    let key = 1_000_003u32
+        .wrapping_add((index as u32).wrapping_mul(8))
+        .wrapping_add(bg_index as u32);
+    let alpha_goal = if singing {
+        255.0
+    } else if sung_past {
+        f32::from(PAGE_SUNG_ALPHA)
+    } else {
+        f32::from(PAGE_UNSUNG_ALPHA)
+    };
+    let springs = motion
+        .lines
+        .entry(key)
+        .or_insert_with(|| LineSprings::at(alpha_goal, 1.0));
+    springs.alpha.goal = alpha_goal;
+    if spring_dt <= 0.0 {
+        springs.alpha.settle();
+    }
+    let fade = (springs
+        .alpha
+        .step(spring_dt, LINE_ALPHA_HZ, LINE_ALPHA_DAMPING)
+        / 255.0)
+        .clamp(0.0, 1.0);
+    let rest_alpha = (0.3 * 255.0 * fade).round() as u8;
+    let fill_alpha = overlay_alpha(0.3, 0.6, fade);
+    let painter = ui.painter().with_clip_rect(ui.clip_rect());
+    let mut glyphs = Vec::with_capacity(units.len());
+    for (unit_index, slot_x, slot_w, unit_row) in &layout {
+        let unit = &units[*unit_index];
+        let p = progress(position, unit.at_ms, unit.end_ms);
+        let scale = spline(WORD_SCALE, p);
+        let lift = spline(WORD_LIFT, p) * bg_size;
+        let glow = spline(GLOW, p).clamp(0.0, 1.0);
+        let (halo_alpha, halo_radius) = if app.settings.spicy_glow && glow > 0.02 {
+            ((glow * 89.0).round() as u8, 4.0 + 2.0 * glow)
+        } else {
+            (0, 0.0)
+        };
+        let fill = if position < unit.at_ms {
+            0.0
+        } else if position >= unit.end_ms {
+            1.0
+        } else {
+            fill_fraction(p, false)
+        };
+        let font = theme::semibold((bg_size * scale * 4.0).round() / 4.0);
+        push_glyph(
+            &mut glyphs,
+            &painter,
+            &unit.text,
+            font,
+            pos2(
+                rect.left() + slot_x + slot_w / 2.0,
+                rect.top() + 2.0 + *unit_row as f32 * line_height + bg_size * 0.5 + lift,
+            ),
+            halo_alpha,
+            halo_radius,
+            fill,
+            false,
+            rtl,
+            rest_alpha,
+            fill_alpha,
+        );
+    }
+    paint_glyphs(&painter, &glyphs, text_color, rect.top(), ui.clip_rect());
+    if response.clicked()
+        && let Some(at_ms) = lead.at_ms
+    {
+        app.actions.push(Action::Seek(seek_target(at_ms)));
+        app.actions.push(Action::FollowLyrics);
+    }
+    rect
+}
+
 /// Draws one line and returns the rect its words occupy.
 #[allow(clippy::too_many_arguments)]
 fn draw_line(
@@ -1641,10 +2164,8 @@ fn draw_line(
     size: f32,
     text_color: Color32,
     is_active: bool,
-    depth: f32,
-    sung_alpha: u8,
-    unsung_alpha: u8,
-    measure: &mut Measure,
+    active: Option<usize>,
+    has_duet: bool,
     motion: &mut Motion,
 ) -> Rect {
     let font = theme::bold(size);
@@ -1653,48 +2174,70 @@ fn draw_line(
     } else {
         line.text.as_str()
     };
-    if !lyrics.synced || crate::bidi::is_rtl(text) {
-        let alpha = if lyrics.synced { unsung_alpha } else { 255 };
+    // A right-to-left line is laid out from its right edge and fills in
+    // from there, as the reference's RTL lines do; it just never splits
+    // a syllable into letters.
+    let rtl = lyrics.synced && crate::bidi::is_rtl(text);
+    if !lyrics.synced {
         return draw_plain_line(
             app,
             ui,
             line,
+            index,
             text,
             left,
             width,
             size,
             text_color,
             is_active,
+            active,
             lyrics.synced,
-            alpha,
-            depth,
         );
     }
+    // Arabic-script words join their letters, so shaping syllable
+    // fragments on their own would break the joins: on a right-to-left
+    // line, fragments of one word are shaped together as that word.
     let units = lyrics.units(index, duration);
+    let units = if rtl {
+        group_word_fragments(units)
+    } else {
+        units
+    };
     if units.is_empty() {
         return draw_plain_line(
             app,
             ui,
             line,
+            index,
             text,
             left,
             width,
             size,
             text_color,
             is_active,
+            active,
             lyrics.synced,
-            unsung_alpha,
-            depth,
         );
     }
     let max_width = width;
+    // Every line keeps 5cqw of air on its right, as the reference pads its
+    // lines: words wrap inside the rest, the click row keeps the full width.
+    // On a sheet with duet lines the reference widens that air to 15cqw on
+    // both voices, so the two columns read separately: lead lines wrap in
+    // the left 85%, the opposite voice in the right 85% hugging the edge.
+    let duet = line.opposite_aligned && lyrics.synced && !rtl;
+    let text_width = if has_duet && !rtl {
+        width * 0.85
+    } else {
+        width * 0.95
+    };
     let line_length = lyrics
         .line_end(index, duration)
         .unwrap_or(line.at_ms.unwrap_or(0));
     // Only source-timed lyrics carry word or syllable times. Everything else
     // is one line sweep at the line's own pace.
     let precise = lyrics.synced && !line.syllables.is_empty();
-    let spring_dt = motion.dt * app.settings.spicy_motion.scale();
+    let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
     // A word-synced line stops being sung when its last syllable does, which
     // is what leaves room for an interlude. A line-synced line runs to the
     // next one, as it always has.
@@ -1703,8 +2246,12 @@ fn draw_line(
             .unwrap_or(line_length)
             .max(line.at_ms.unwrap_or(0));
     let singing = is_active && !ended;
+    // A line-synced line's sweep completes when its own end does, not when
+    // the next line starts: an instrumental gap after it is not sung
+    // through, however long the gap runs.
+    let fill_end = vocal_end(lyrics, index).unwrap_or(line_length);
     let line_progress = if lyrics.synced {
-        progress(position, line.at_ms.unwrap_or(0), line_length)
+        progress(position, line.at_ms.unwrap_or(0), fill_end)
     } else {
         1.0
     };
@@ -1719,15 +2266,17 @@ fn draw_line(
     let mut row = 0;
     let mut unit_layout: Vec<(usize, f32, f32, u32)> = Vec::new();
     for (unit_index, unit) in units.iter().enumerate() {
-        let width = measure.word(ui, &layout_font, layout_size, &unit.text);
+        let width = motion
+            .measure
+            .word(ui, &layout_font, layout_size, &unit.text);
         let gap = if unit.space_before && !unit_layout.is_empty() {
-            // The same advance the passive galley uses, so a line never
-            // reserves a wrapped row the painted text does not fill.
-            measure.advance(ui, &layout_font, layout_size, ' ')
+            // The reference sets 0.32ch after every word: a third of the
+            // width of a zero in this face, not a full space advance.
+            motion.measure.advance(ui, &layout_font, layout_size, '0') * 0.32
         } else {
             0.0
         };
-        if x > 0.0 && x + gap + width > max_width {
+        if x > 0.0 && x + gap + width > text_width {
             row += 1;
             x = 0.0;
             unit_layout.push((unit_index, 0.0, width, row));
@@ -1736,6 +2285,26 @@ fn draw_line(
         }
         unit_layout.push((unit_index, x + gap, width, row));
         x += gap + width;
+    }
+    if rtl {
+        // Mirror the logical slots into visual ones hugging the right
+        // edge of the text area (the 5cqw air goes on the left instead).
+        for (_, slot_x, slot_w, _) in &mut unit_layout {
+            *slot_x = text_width - *slot_x - *slot_w;
+        }
+    }
+    if duet {
+        // The opposite voice hugs the right edge of the whole column:
+        // shift each row so its end lands there.
+        let mut rows: std::collections::HashMap<u32, f32> = std::collections::HashMap::new();
+        for (_, slot_x, slot_w, row) in &unit_layout {
+            let end = rows.entry(*row).or_insert(0.0);
+            *end = end.max(*slot_x + *slot_w);
+        }
+        for (_, slot_x, _, row) in &mut unit_layout {
+            let row_end = rows[row];
+            *slot_x += duet_shift(width, row_end);
+        }
     }
     let line_height = size * LINE_LEADING;
     let (slot, _) = ui.allocate_exact_size(
@@ -1757,15 +2326,16 @@ fn draw_line(
         );
     }
     // The line's own opacity fades between its states instead of switching,
-    // and carries the depth falloff, so a line change eases across the whole
-    // sheet rather than dimming every line in one frame.
+    // so a line change eases across the whole sheet rather than flipping in
+    // one frame. Distance from the sung line adds no dimming of its own:
+    // it is carried by the shadow halo below, as the reference carries it.
     let alpha_goal = if !lyrics.synced || hovered || singing {
         255.0
     } else if ended {
-        f32::from(sung_alpha)
+        f32::from(PAGE_SUNG_ALPHA)
     } else {
-        f32::from(unsung_alpha)
-    } * if hovered || singing { 1.0 } else { depth };
+        f32::from(PAGE_UNSUNG_ALPHA)
+    };
     // A line-synced line swells to Spicy's 1.05 while it is sung; word-synced
     // lines leave that to each word's own springs.
     let scale_goal = if lyrics.synced && !precise && singing {
@@ -1791,25 +2361,48 @@ fn draw_line(
         .step(spring_dt, LINE_SCALE_HZ, LINE_SCALE_DAMPING);
     let fade = (line_alpha / 255.0).clamp(0.0, 1.0);
     // Every line uses the same word slots. An inactive line is the same text
-    // at the extension's 0.95 resting scale, with no fill or glow, so becoming
-    // active changes colour and motion but never position.
+    // at its resting scale, with no fill or glow, so becoming active changes
+    // colour and motion but never position.
     if !is_active {
+        // A resting line is its words at the gradient end its state sits
+        // at: sung-through words lit, coming words at rest. That is the
+        // same alpha the active path starts from, so activation never
+        // flashes brighter or dimmer on its first frame.
+        let sung_past = active.is_some_and(|active| index < active);
+        let paint_alpha = (line_alpha * gradient_factor(precise, sung_past)).round() as u8;
+        let blur = if hovered {
+            0.0
+        } else {
+            active.map_or(0.0, |active| blur_amount(index.abs_diff(active)))
+        };
         let mut glyphs = Vec::with_capacity(units.len());
-        let idle_font = animated_font(size * line_scale);
         for (unit_index, unit_x, unit_width, unit_row) in &unit_layout {
             let unit = &units[*unit_index];
             let unit_y = rect.top() + 2.0 + *unit_row as f32 * line_height + size * 0.5;
+            // A line-synced resting line rides the same centre scaling as
+            // the sung one, so activation moves no word sideways.
+            let slot_center = unit_x + unit_width / 2.0;
+            let painted_center = if precise {
+                rect.left() + slot_center
+            } else if rtl {
+                let anchor = rect.left() + text_width;
+                anchor - (text_width - slot_center) * line_scale
+            } else {
+                rect.left() + slot_center * line_scale
+            };
             push_glyph(
                 &mut glyphs,
                 &painter,
                 &unit.text,
-                idle_font.clone(),
-                pos2(rect.left() + unit_x + unit_width / 2.0, unit_y),
-                0,
+                animated_font(size * inactive_word_scale(precise, sung_past, line_scale)),
+                pos2(painted_center, unit_y),
+                if blur > 0.02 { paint_alpha } else { 0 },
+                blur,
                 0.0,
                 false,
-                line_alpha.round() as u8,
-                line_alpha.round() as u8,
+                rtl,
+                paint_alpha,
+                paint_alpha,
             );
         }
         paint_glyphs(&painter, &glyphs, text_color, rect.top(), ui.clip_rect());
@@ -1817,13 +2410,15 @@ fn draw_line(
             && response.clicked()
             && let Some(at_ms) = line.at_ms
         {
-            app.actions.push(Action::Seek(at_ms));
+            app.actions.push(Action::Seek(seek_target(at_ms)));
             app.actions.push(Action::FollowLyrics);
         }
         return rect;
     }
     let line_fill_y = rect.top() + 2.0 + rect.height() * line_progress;
-    let line_glow = if precise || !app.settings.spicy_glow {
+    // The glow spring runs whether or not its halo is drawn, so turning
+    // the glow off mid-line cannot leave it unsettled asking for frames.
+    let line_glow = if precise {
         0.0
     } else {
         let springs = motion
@@ -1831,9 +2426,13 @@ fn draw_line(
             .entry((index as u32, u32::MAX, u32::MAX))
             .or_default();
         springs.glow.goal = spline(LINE_GLOW, line_progress);
-        springs
+        if spring_dt <= 0.0 {
+            springs.glow.settle();
+        }
+        let glow = springs
             .glow
-            .step(spring_dt, LINE_GLOW_HZ, LINE_GLOW_DAMPING)
+            .step(spring_dt, LINE_GLOW_HZ, LINE_GLOW_DAMPING);
+        if app.settings.spicy_glow { glow } else { 0.0 }
     };
     let mut glyphs = Vec::with_capacity(units.len());
     let active_font = if precise {
@@ -1843,86 +2442,90 @@ fn draw_line(
         animated_font(size * line_scale)
     };
     let word_rest_alpha = (f32::from(WORD_REST_ALPHA) * fade).round() as u8;
-    let word_fill_alpha = (f32::from(WORD_FILL_ALPHA) * fade).round() as u8;
+    let word_fill_alpha = overlay_alpha(f32::from(WORD_REST_ALPHA) / 255.0, GRADIENT_SUNG, fade);
     let line_rest_alpha = (f32::from(LINE_REST_ALPHA) * fade).round() as u8;
-    let line_fill_alpha = (f32::from(LINE_FILL_ALPHA) * fade).round() as u8;
+    let line_fill_alpha = overlay_alpha(f32::from(LINE_REST_ALPHA) / 255.0, GRADIENT_SUNG, fade);
     for (unit_index, unit_x, unit_width, unit_row) in &unit_layout {
         let unit_x = rect.left() + *unit_x;
         let unit = &units[*unit_index];
         let unit_y = rect.top() + 2.0 + *unit_row as f32 * line_height + size * 0.5;
         let word_center = unit_x + unit_width / 2.0;
         if !precise {
-            // A line-synced line fills from top to bottom as one slow wipe.
-            let halo_alpha = (line_glow.max(0.0) * 110.0).clamp(0.0, 255.0) as u8;
+            // A line-synced line fills from top to bottom as one slow wipe,
+            // under one glow for the whole line: shadow alpha up to half
+            // white, blur widening from 4 to 12 points as it peaks.
+            let glow = line_glow.clamp(0.0, 1.0);
+            let halo_alpha = (glow * 128.0).round() as u8;
+            // The line's 1.05 swell scales the whole line from its left
+            // edge, gaps included, as a CSS transform would: painting
+            // each word bigger inside its unscaled slot would eat the
+            // gaps between them instead.
+            let painted_center = if rtl {
+                let anchor = rect.left() + text_width;
+                anchor - (anchor - word_center) * line_scale
+            } else {
+                rect.left() + (word_center - rect.left()) * line_scale
+            };
             push_glyph(
                 &mut glyphs,
                 &painter,
                 &unit.text,
                 active_font.clone(),
-                pos2(word_center, unit_y),
+                pos2(painted_center, unit_y),
                 halo_alpha,
+                4.0 + 8.0 * glow,
                 line_progress,
                 true,
+                false,
                 line_rest_alpha,
                 line_fill_alpha,
             );
             continue;
         }
         let word_p = progress(position, unit.at_ms, unit.end_ms);
-        let word_active = position >= unit.at_ms && position < unit.end_ms;
-        if unit.letters {
-            // Spicy only splits a word it holds for a second or more. Each
-            // letter then carries its own fill and proximity wave.
+        if unit.letters && !rtl {
+            // Spicy splits a syllable it holds for a second or more into
+            // letters, and in its Spring renderer each letter simply
+            // follows its own span: no neighbour wave (that belongs to its
+            // other renderer), and the glow runs from the letter's start
+            // to the syllable's end.
             let letters = Lyrics::letters(unit);
-            let active_letter = if word_active {
-                letters
-                    .iter()
-                    .position(|(_, at, end)| position >= *at && position < *end)
-                    .or_else(|| letters.iter().rposition(|(_, at, _)| position >= *at))
-            } else {
-                None
-            };
-            let rest_p = if position >= unit.end_ms { 1.0 } else { 0.0 };
-            let rest_scale = spline(LETTER_SCALE, rest_p);
-            let rest_lift = spline(LETTER_LIFT, rest_p) * size * 2.0;
-            let rest_glow = spline(GLOW, rest_p);
+            // Letter centres from the shaped syllable, so kerning and
+            // ligatures place letters where the unsplit word puts them;
+            // isolated advances are the fallback when shaping merged or
+            // split glyphs.
+            let shaped =
+                painter.layout_no_wrap(unit.text.clone(), font.clone(), Color32::PLACEHOLDER);
+            let centres = shaped_centres(&shaped, &letters);
             let mut offset = 0.0;
-            let mut held_glow: Option<(f32, f32)> = None;
             for (letter_index, (character, at, end)) in letters.into_iter().enumerate() {
-                let advance = measure.advance(ui, &font, size, character);
-                let char_center = unit_x + offset + advance / 2.0;
+                let advance = motion.measure.advance(ui, &font, size, character);
+                let char_center = match centres.as_ref() {
+                    Some(centres) => unit_x + centres[letter_index],
+                    None => unit_x + offset + advance / 2.0,
+                };
                 offset += advance;
                 if character.is_whitespace() {
                     continue;
                 }
-                let (goal_scale, goal_lift, goal_glow) = if position < at {
-                    // A letter that has not begun stays at rest; the wave only
-                    // pulls letters the voice has already reached.
-                    (rest_scale, rest_lift, rest_glow)
-                } else if let Some(active) = active_letter {
-                    let letter_p = progress(position, at, end);
-                    let distance = letter_index.abs_diff(active) as f32;
-                    let falloff = proximity(distance);
-                    let glow_falloff = glow_proximity(distance);
-                    (
-                        rest_scale + (spline(LETTER_SCALE, letter_p) - rest_scale) * falloff,
-                        rest_lift
-                            + (spline(LETTER_LIFT, letter_p) * size * 2.0 - rest_lift) * falloff,
-                        rest_glow + (spline(GLOW, letter_p) - rest_glow) * glow_falloff,
-                    )
-                } else {
-                    (rest_scale, rest_lift, rest_glow)
-                };
+                let letter_p = progress(position, at, end);
                 let springs = motion
                     .springs
                     .entry((index as u32, *unit_index as u32, letter_index as u32))
-                    .or_default();
-                springs.scale.goal = goal_scale;
-                springs.lift.goal = goal_lift;
-                springs.glow.goal = goal_glow;
+                    .or_insert_with(|| Springs::letter(size));
+                springs.scale.goal = spline(LETTER_SCALE, letter_p);
+                springs.lift.goal = spline(LETTER_LIFT, letter_p) * size * 2.0;
+                springs.glow.goal = spline(GLOW, progress(position, at, unit.end_ms));
+                if spring_dt <= 0.0 {
+                    springs.scale.settle();
+                    springs.lift.settle();
+                    springs.glow.settle();
+                }
                 let (scale, lift, glow) = (
-                    springs.scale.step(spring_dt, SCALE_HZ, SCALE_DAMPING),
-                    springs.lift.step(spring_dt, LIFT_HZ, LIFT_DAMPING),
+                    springs
+                        .scale
+                        .step(spring_dt, SCALE_HZ, LETTER_SCALE_DAMPING),
+                    springs.lift.step(spring_dt, LIFT_HZ, LETTER_LIFT_DAMPING),
                     springs.glow.step(spring_dt, GLOW_HZ, GLOW_DAMPING),
                 );
                 let fill = if position < at {
@@ -1930,40 +2533,32 @@ fn draw_line(
                 } else if position >= end {
                     1.0
                 } else {
-                    fill_fraction(progress(position, at, end), true)
+                    fill_fraction(letter_p, true)
                 };
-                if Some(letter_index) == active_letter {
-                    held_glow = Some((glow, lift));
-                }
+                // Each letter casts its own shadow, as the reference
+                // shadows every letter element: up to 80% white at up to
+                // 12 points of blur, the widest shadow it gives any word.
+                // Neighbours' shadows composite over each other, which is
+                // also what keeps the held syllable reading as one glow.
+                let glow = glow.clamp(0.0, 1.0);
+                let (halo_alpha, halo_radius) = if app.settings.spicy_glow && glow > 0.02 {
+                    ((glow * 204.0).round() as u8, 4.0 + 8.0 * glow)
+                } else {
+                    (0, 0.0)
+                };
                 push_glyph(
                     &mut glyphs,
                     &painter,
                     &character.to_string(),
                     animated_font(size * scale),
                     pos2(char_center, unit_y + lift),
-                    0,
+                    halo_alpha,
+                    halo_radius,
                     fill,
+                    false,
                     false,
                     word_rest_alpha,
                     word_fill_alpha,
-                );
-            }
-            // A held word glows as one word. Per-letter halos would put a
-            // separate shadow behind every character.
-            if let Some((glow, lift)) = held_glow
-                && glow > 0.02
-            {
-                push_glyph(
-                    &mut glyphs,
-                    &painter,
-                    &unit.text,
-                    font.clone(),
-                    pos2(word_center, unit_y + lift),
-                    (glow * 140.0).clamp(0.0, 255.0) as u8,
-                    0.0,
-                    false,
-                    0,
-                    0,
                 );
             }
         } else {
@@ -1975,8 +2570,13 @@ fn draw_line(
             springs.scale.goal = spline(WORD_SCALE, word_p);
             springs.lift.goal = spline(WORD_LIFT, word_p);
             springs.glow.goal = spline(GLOW, word_p);
-            let scale = springs.scale.step(spring_dt, SCALE_HZ, SCALE_DAMPING);
-            let lift = springs.lift.step(spring_dt, LIFT_HZ, LIFT_DAMPING) * size;
+            if spring_dt <= 0.0 {
+                springs.scale.settle();
+                springs.lift.settle();
+                springs.glow.settle();
+            }
+            let scale = springs.scale.step(spring_dt, SCALE_HZ, WORD_SCALE_DAMPING);
+            let lift = springs.lift.step(spring_dt, LIFT_HZ, WORD_LIFT_DAMPING) * size;
             let glow = springs.glow.step(spring_dt, GLOW_HZ, GLOW_DAMPING);
             let fill = if position < unit.at_ms {
                 0.0
@@ -1985,7 +2585,14 @@ fn draw_line(
             } else {
                 fill_fraction(word_p, false)
             };
-            let halo_alpha = (glow.max(0.0) * 140.0).clamp(0.0, 255.0) as u8;
+            // A sung word's shadow reaches at most 35% white at 6 points
+            // of blur, and the glow setting turns it off entirely.
+            let glow = glow.clamp(0.0, 1.0);
+            let (halo_alpha, halo_radius) = if app.settings.spicy_glow {
+                ((glow * 89.0).round() as u8, 4.0 + 2.0 * glow)
+            } else {
+                (0, 0.0)
+            };
             let word_font = if (scale - 1.0).abs() > 0.001 {
                 animated_font(size * scale)
             } else {
@@ -1998,8 +2605,10 @@ fn draw_line(
                 word_font,
                 pos2(word_center, unit_y + lift),
                 halo_alpha,
+                halo_radius,
                 fill,
                 false,
+                rtl,
                 word_rest_alpha,
                 word_fill_alpha,
             );
@@ -2010,10 +2619,52 @@ fn draw_line(
         && response.clicked()
         && let Some(at_ms) = line.at_ms
     {
-        app.actions.push(Action::Seek(at_ms));
+        app.actions.push(Action::Seek(seek_target(at_ms)));
         app.actions.push(Action::FollowLyrics);
     }
     Rect::from_min_size(rect.min, vec2(max_width, (row + 1) as f32 * line_height))
+}
+
+/// Consecutive units with no space before them are fragments of one word:
+/// join them into a single shaped word spanning the fragments' whole
+/// time, so joining scripts (Arabic above all) shape as words, not as
+/// isolated fragments.
+fn group_word_fragments(units: Vec<crate::lyrics::Word>) -> Vec<crate::lyrics::Word> {
+    let mut grouped: Vec<crate::lyrics::Word> = Vec::with_capacity(units.len());
+    for unit in units {
+        match grouped.last_mut() {
+            Some(last) if !unit.space_before => {
+                last.text.push_str(&unit.text);
+                last.end_ms = last.end_ms.max(unit.end_ms);
+                last.parts.extend(unit.parts);
+            }
+            _ => grouped.push(unit),
+        }
+    }
+    grouped
+}
+
+/// Each letter's centre within a shaped `galley`, in the order `letters`
+/// carries them, when shaping kept one glyph per letter. `None` when it
+/// did not (a ligature merged glyphs, a cluster split), and the caller
+/// falls back to isolated advances.
+fn shaped_centres(galley: &egui::Galley, letters: &[(char, u32, u32)]) -> Option<Vec<f32>> {
+    if galley.rows.len() != 1 {
+        return None;
+    }
+    let glyphs = &galley.rows[0].row.glyphs;
+    if glyphs.len() != letters.len() {
+        return None;
+    }
+    let origin = glyphs.first()?.pos.x;
+    let mut centres = Vec::with_capacity(glyphs.len());
+    for (glyph, (character, _, _)) in glyphs.iter().zip(letters) {
+        if glyph.chr != *character {
+            return None;
+        }
+        centres.push(glyph.pos.x - origin + glyph.advance_width / 2.0);
+    }
+    Some(centres)
 }
 
 /// The passive renderer for RTL lines, static lyrics, and anything the word
@@ -2023,15 +2674,15 @@ fn draw_plain_line(
     app: &mut App,
     ui: &mut egui::Ui,
     line: &crate::lyrics::Line,
+    index: usize,
     text: &str,
     left: f32,
     width: f32,
     size: f32,
     text_color: Color32,
     is_active: bool,
+    active: Option<usize>,
     synced: bool,
-    alpha: u8,
-    depth: f32,
 ) -> Rect {
     let font = if synced {
         theme::bold(size)
@@ -2039,13 +2690,20 @@ fn draw_plain_line(
         // Static lyrics are the one place Spicy drops to 500 weight.
         theme::medium(size)
     };
-    let color = with_alpha(text_color, if synced && !is_active { alpha } else { 255 });
-    let galley = crate::bidi::layout(ui.painter(), text, font, color, width, usize::MAX, None);
+    let galley = crate::bidi::layout(
+        ui.painter(),
+        text,
+        font,
+        with_alpha(text_color, 255),
+        width,
+        usize::MAX,
+        None,
+    );
     let (slot, _) = ui.allocate_exact_size(vec2(width, galley.size().y + 6.0), Sense::hover());
     let rect = Rect::from_min_size(pos2(left, slot.top()), slot.size());
     let response = ui.interact(
         rect,
-        ui.id().with(("spicy-plain-line", line.at_ms)),
+        ui.scope_id().with(("spicy-plain-line", index)),
         Sense::click(),
     );
     theme::focus_ring(ui, &response);
@@ -2057,21 +2715,63 @@ fn draw_plain_line(
             with_alpha(text_color, 26),
         );
     }
-    let alpha = if hovered || is_active || !synced {
+    // The same resting alphas the word path paints: a sung-through line
+    // lit, a coming line at its gradient's resting end, static words full.
+    let sung_past = active.is_some_and(|active| index < active);
+    let precise = synced && !line.syllables.is_empty();
+    let alpha = if !synced || hovered || is_active {
         255
+    } else if sung_past {
+        (f32::from(PAGE_SUNG_ALPHA) * gradient_factor(precise, true)).round() as u8
     } else {
-        (f32::from(alpha) * depth).round() as u8
+        (f32::from(PAGE_UNSUNG_ALPHA) * gradient_factor(precise, false)).round() as u8
     };
-    ui.painter().galley(
-        pos2(rect.left(), rect.top() + 2.0),
-        galley,
-        with_alpha(text_color, alpha),
-    );
+    let pos = pos2(rect.left(), rect.top() + 2.0);
+    // Depth of field as a shadow halo behind the glyphs, sharp on top.
+    let blur = if synced && !is_active && !hovered {
+        active.map_or(0.0, |active| blur_amount(index.abs_diff(active)))
+    } else {
+        0.0
+    };
+    if blur > 0.02
+        && Rect::from_min_size(pos, galley.size())
+            .expand(blur)
+            .intersects(ui.clip_rect())
+    {
+        let shadow = (u16::from(alpha) / 8).max(1) as u8;
+        for offset in [
+            vec2(-blur, 0.0),
+            vec2(blur, 0.0),
+            vec2(0.0, -blur),
+            vec2(0.0, blur),
+            vec2(
+                -blur * std::f32::consts::FRAC_1_SQRT_2,
+                -blur * std::f32::consts::FRAC_1_SQRT_2,
+            ),
+            vec2(
+                blur * std::f32::consts::FRAC_1_SQRT_2,
+                blur * std::f32::consts::FRAC_1_SQRT_2,
+            ),
+            vec2(
+                -blur * std::f32::consts::FRAC_1_SQRT_2,
+                blur * std::f32::consts::FRAC_1_SQRT_2,
+            ),
+            vec2(
+                blur * std::f32::consts::FRAC_1_SQRT_2,
+                -blur * std::f32::consts::FRAC_1_SQRT_2,
+            ),
+        ] {
+            ui.painter()
+                .galley(pos + offset, galley.clone(), with_alpha(text_color, shadow));
+        }
+    }
+    ui.painter()
+        .galley(pos, galley, with_alpha(text_color, alpha));
     if synced
         && response.clicked()
         && let Some(at_ms) = line.at_ms
     {
-        app.actions.push(Action::Seek(at_ms));
+        app.actions.push(Action::Seek(seek_target(at_ms)));
         app.actions.push(Action::FollowLyrics);
     }
     rect
@@ -2097,8 +2797,11 @@ fn fill_fraction(progress: f32, letters: bool) -> f32 {
     (FILL_START + FILL_WIDTH * eased).clamp(0.0, 1.0)
 }
 
-/// A smooth curve through the animation points, eased between each pair so
-/// the peak and the rest are not corners.
+/// A natural cubic spline through the animation points, as the reference
+/// interpolates its curves: derivatives continuous at every knot (so a
+/// peak is rounded, not cornered), second derivative zero at both ends,
+/// and room to overshoot slightly between knots. With two points it is a
+/// straight line.
 fn spline(points: &[(f32, f32)], t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if points.len() < 2 {
@@ -2107,22 +2810,73 @@ fn spline(points: &[(f32, f32)], t: f32) -> f32 {
     if t <= points[0].0 {
         return points[0].1;
     }
-    for pair in points.windows(2) {
-        let (from, to) = (pair[0], pair[1]);
-        if t <= to.0 {
-            let span = (to.0 - from.0).max(f32::EPSILON);
-            let u = ((t - from.0) / span).clamp(0.0, 1.0);
-            let eased = u * u * (3.0 - 2.0 * u);
-            return from.1 + (to.1 - from.1) * eased;
+    if t >= points.last().map_or(0.0, |point| point.0) {
+        return points.last().map_or(0.0, |point| point.1);
+    }
+    let segment = points
+        .windows(2)
+        .position(|pair| t <= pair[1].0)
+        .unwrap_or(points.len() - 2);
+    let (x0, y0) = points[segment];
+    let (x1, y1) = points[segment + 1];
+    let h = (x1 - x0).max(f32::EPSILON);
+    let second = natural_second_derivatives(points);
+    let a = (x1 - t) / h;
+    let b = (t - x0) / h;
+    a * y0
+        + b * y1
+        + ((a * a * a - a) * second[segment] + (b * b * b - b) * second[segment + 1]) * h * h / 6.0
+}
+
+/// The second derivatives of the natural spline through `points`, from the
+/// tridiagonal system the interior knots satisfy (endpoints zero).
+fn natural_second_derivatives(points: &[(f32, f32)]) -> Vec<f32> {
+    let n = points.len();
+    let mut second = vec![0.0; n];
+    if n <= 2 {
+        return second;
+    }
+    // Interior unknowns M[1..n-1]: h[i-1] M[i-1] + 2(h[i-1]+h[i]) M[i]
+    // + h[i] M[i+1] = 6 * slope[i] - 6 * slope[i-1], with M[0] = M[n-1] = 0.
+    let h: Vec<f32> = points
+        .windows(2)
+        .map(|pair| (pair[1].0 - pair[0].0).max(f32::EPSILON))
+        .collect();
+    let m = n - 2;
+    let mut lower = vec![0.0; m];
+    let mut diag = vec![0.0; m];
+    let mut upper = vec![0.0; m];
+    let mut rhs = vec![0.0; m];
+    for k in 0..m {
+        let i = k + 1;
+        lower[k] = h[i - 1];
+        diag[k] = 2.0 * (h[i - 1] + h[i]);
+        upper[k] = h[i];
+        let slope_before = (points[i].1 - points[i - 1].1) / h[i - 1];
+        let slope_after = (points[i + 1].1 - points[i].1) / h[i];
+        rhs[k] = 6.0 * (slope_after - slope_before);
+    }
+    // Thomas algorithm.
+    for k in 1..m {
+        let factor = lower[k] / diag[k - 1];
+        diag[k] -= factor * upper[k - 1];
+        rhs[k] -= factor * rhs[k - 1];
+    }
+    let mut solution = vec![0.0; m];
+    if m > 0 {
+        solution[m - 1] = rhs[m - 1] / diag[m - 1];
+        for k in (0..m - 1).rev() {
+            solution[k] = (rhs[k] - upper[k] * solution[k + 1]) / diag[k];
         }
     }
-    points.last().map_or(0.0, |point| point.1)
+    second[1..(m + 1)].copy_from_slice(&solution[..m]);
+    second
 }
 
 /// Scrolls so the middle of `line` sits `at` of the way down the visible
 /// lyrics.
 fn sung_line_target(clip: Rect, line: Rect, at: f32) -> Rect {
-    let above = (clip.height() * at - line.height() / 2.0).max(0.0);
+    let above = (clip.height() * at - SUNG_LINE_OFFSET - line.height() / 2.0).max(0.0);
     Rect::from_min_max(pos2(line.left(), line.top() - above), line.max)
 }
 
@@ -2139,9 +2893,33 @@ fn show_sung_line(
     }
 }
 
+/// One frame of spring time: the settings speed scales the clock, and a
+/// reduced-motion desktop (Windows' animation effects off, `gsettings`
+/// on Linux) stills the springs entirely, whatever the speed is set to.
+/// The sung fill is a position, not an animation, so it still follows
+/// the song.
+fn spring_dt(ctx: &egui::Context, dt: f32, speed: crate::settings::SpicyMotion) -> f32 {
+    if crate::motion::reduced(ctx) {
+        0.0
+    } else {
+        dt * speed.scale()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_motion_stills_the_springs_at_any_speed() {
+        use crate::settings::SpicyMotion;
+        let ctx = egui::Context::default();
+        crate::motion::apply(&ctx, true);
+        assert_eq!(spring_dt(&ctx, 0.016, SpicyMotion::Fast), 0.0);
+        crate::motion::apply(&ctx, false);
+        assert_eq!(spring_dt(&ctx, 0.016, SpicyMotion::Normal), 0.016);
+        assert_eq!(spring_dt(&ctx, 0.016, SpicyMotion::Off), 0.0);
+    }
 
     #[test]
     fn the_letter_curve_swells_before_it_settles() {
@@ -2160,18 +2938,41 @@ mod tests {
     fn a_word_swells_less_than_a_split_letter() {
         let word = spline(WORD_SCALE, 0.7);
         let letter = spline(LETTER_SCALE, 0.7);
-        assert!(word > 1.04 && word < 1.06, "{word}");
+        assert!((word - 1.04).abs() < 0.001, "{word}");
         assert!(letter > word);
     }
 
     #[test]
-    fn only_the_active_letter_pulls_its_neighbours() {
-        let active = proximity(0.0);
-        let next = proximity(1.0);
-        let far = proximity(3.0);
-        assert!((active - 1.0).abs() < 0.001);
-        assert!(next < active && next > far);
-        assert!(glow_proximity(1.0) > glow_proximity(4.0));
+    fn the_spline_is_natural_through_every_knot() {
+        // Through the knots exactly, rounded between them: the midpoint of
+        // the rise sits above the straight-line midpoint, where a
+        // per-segment smoothstep's flattening at the peak would not.
+        for &(points, _) in [
+            (LETTER_SCALE, 0),
+            (WORD_SCALE, 0),
+            (LETTER_LIFT, 0),
+            (WORD_LIFT, 0),
+            (GLOW, 0),
+            (DOT_SCALE, 0),
+            (LINE_GLOW, 0),
+        ]
+        .iter()
+        {
+            for &(x, y) in points {
+                assert!(
+                    (spline(points, x) - y).abs() < 0.001,
+                    "knot ({x}, {y}) of {points:?}"
+                );
+            }
+        }
+        let mid = spline(LETTER_SCALE, 0.35);
+        assert!(mid > 1.0625 && mid < 1.175, "mid-rise {mid}");
+        // The natural spline leans into the peak: just before the knot it
+        // has already climbed most of the way, and just after it has
+        // settled gently off it, with no corner at the knot itself.
+        assert!(spline(LETTER_SCALE, 0.65) > mid, "near the peak");
+        assert!(spline(LETTER_SCALE, 0.75) < spline(LETTER_SCALE, 0.7));
+        assert!(spline(LETTER_SCALE, 0.75) > 1.10, "settles off the peak");
     }
 
     #[test]
@@ -2196,10 +2997,26 @@ mod tests {
         spring.goal = 1.15;
         let mut peak = 0.0f32;
         for _ in 0..240 {
-            peak = peak.max(spring.step(1.0 / 60.0, SCALE_HZ, SCALE_DAMPING));
+            peak = peak.max(spring.step(1.0 / 60.0, SCALE_HZ, WORD_SCALE_DAMPING));
         }
         assert!(peak > 1.15, "the swell overshoots: {peak}");
         assert!((spring.value - 1.15).abs() < 0.002, "{}", spring.value);
+    }
+
+    #[test]
+    fn a_letter_spring_settles_steadier_than_a_word_spring() {
+        // The reference damps split letters harder than whole words, so
+        // the same swell overshoots less on a letter.
+        let overshoot = |damping: f32| {
+            let mut spring = Spring::new(0.95);
+            spring.goal = 1.175;
+            (0..240)
+                .map(|_| spring.step(1.0 / 60.0, SCALE_HZ, damping))
+                .fold(0.0f32, f32::max)
+        };
+        assert!(overshoot(LETTER_SCALE_DAMPING) < overshoot(WORD_SCALE_DAMPING));
+        assert_eq!(LETTER_LIFT_DAMPING, 0.75);
+        assert_eq!(WORD_LIFT_DAMPING, 0.52);
     }
 
     #[test]
@@ -2222,7 +3039,8 @@ mod tests {
 
     #[test]
     fn the_lyrics_scale_matches_spicys_clamps() {
-        assert!((lyric_size(287.0, false, true) - 33.6).abs() < 0.01);
+        assert!((lyric_size(287.0, false, true) - 29.6).abs() < 0.01);
+        assert!((lyric_size(287.0, true, true) - 29.6).abs() < 0.01);
         assert!((lyric_size(720.0, true, true) - 50.4).abs() < 0.01);
         assert!((lyric_size(287.0, false, false) - 14.35).abs() < 0.01);
         assert!((lyric_size(1200.0, true, true) - 56.0).abs() < 0.01);
@@ -2236,17 +3054,128 @@ mod tests {
     }
 
     #[test]
-    fn depth_falls_off_with_distance_then_stops() {
-        assert!((line_depth(4, Some(4), false) - 1.0).abs() < 0.001);
-        assert!(line_depth(5, Some(4), false) < 1.0);
-        assert!(line_depth(6, Some(4), false) < line_depth(5, Some(4), false));
-        // The sidebar dims further than the page at the same distance.
-        assert!(line_depth(5, Some(4), false) < line_depth(5, Some(4), true));
-        // Past five lines nothing falls back any further, and nothing vanishes.
-        let far = line_depth(20, Some(4), false);
-        assert!((line_depth(30, Some(4), false) - far).abs() < 0.001);
-        assert!((far - SIDEBAR_DEPTH_FLOOR).abs() < 0.001);
-        assert_eq!(line_depth(4, None, false), 1.0);
+    fn the_shadow_grows_with_distance_then_stops() {
+        assert_eq!(blur_amount(0), 0.0);
+        assert!((blur_amount(1) - 1.25).abs() < 0.001);
+        assert!((blur_amount(4) - 5.0).abs() < 0.001);
+        assert!(blur_amount(20) > blur_amount(5));
+        // Past five lines the shadow stops growing rather than eating the
+        // line whole.
+        assert!((blur_amount(20) - BLUR_CAP).abs() < 0.001);
+        assert_eq!(blur_amount(20), blur_amount(30));
+    }
+
+    #[test]
+    fn a_resting_line_paints_at_its_gradient_end() {
+        assert_eq!(gradient_factor(true, false), 0.5);
+        assert_eq!(gradient_factor(false, false), 0.35);
+        assert_eq!(gradient_factor(true, true), 0.85);
+        assert_eq!(gradient_factor(false, true), 0.85);
+        // A coming line activates without a flash: its resting paint
+        // (unsung opacity 0.51 at the word gradient's end) is exactly
+        // where the active path's first frame starts (rest alpha at the
+        // same fade).
+        let rest_at_unsung = f32::from(WORD_REST_ALPHA) * f32::from(PAGE_UNSUNG_ALPHA) / 255.0;
+        let resting = f32::from(PAGE_UNSUNG_ALPHA) * gradient_factor(true, false);
+        assert!(
+            (rest_at_unsung - resting).abs() < 1.0,
+            "{rest_at_unsung} vs {resting}"
+        );
+        let line_rest = f32::from(LINE_REST_ALPHA) * f32::from(PAGE_UNSUNG_ALPHA) / 255.0;
+        let line_resting = f32::from(PAGE_UNSUNG_ALPHA) * gradient_factor(false, false);
+        assert!((line_rest - line_resting).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_fill_overlay_lands_on_the_lit_alpha_at_every_fade() {
+        for fade in [0.51, 0.75, 1.0] {
+            for rest in [
+                f32::from(WORD_REST_ALPHA) / 255.0,
+                f32::from(LINE_REST_ALPHA) / 255.0,
+            ] {
+                let over = f32::from(overlay_alpha(rest, GRADIENT_SUNG, fade)) / 255.0;
+                let under = rest * fade;
+                let composite = 1.0 - (1.0 - under) * (1.0 - over);
+                assert!(
+                    (composite - GRADIENT_SUNG * fade).abs() < 0.01,
+                    "fade {fade} rest {rest}: {composite}"
+                );
+            }
+        }
+        assert_eq!(
+            overlay_alpha(f32::from(WORD_REST_ALPHA) / 255.0, GRADIENT_SUNG, 1.0),
+            178
+        );
+    }
+
+    #[test]
+    fn a_resting_word_keeps_the_scale_its_spring_settled_at() {
+        assert!((inactive_word_scale(true, false, 0.95) - 0.95).abs() < 0.001);
+        assert!((inactive_word_scale(true, true, 0.95) - 1.0).abs() < 0.001);
+        assert_eq!(
+            inactive_word_scale(false, true, 1.03),
+            1.03,
+            "line-synced rides its spring"
+        );
+    }
+
+    #[test]
+    fn a_right_to_left_fill_sweeps_in_from_the_right() {
+        let rect = Rect::from_min_size(pos2(100.0, 40.0), vec2(200.0, 30.0));
+        let (solid, band, edge) = horizontal_fill(rect, 0.25, false);
+        assert_eq!(edge, 150.0);
+        assert_eq!(
+            solid,
+            Rect::from_min_max(pos2(100.0, 40.0), pos2(150.0, 70.0))
+        );
+        assert!((band - 40.0).abs() < 0.001);
+        let (solid, _, edge) = horizontal_fill(rect, 0.25, true);
+        assert_eq!(edge, 250.0);
+        assert_eq!(
+            solid,
+            Rect::from_min_max(pos2(250.0, 40.0), pos2(300.0, 70.0))
+        );
+        // Both directions settle on the whole box and start on none.
+        assert_eq!(horizontal_fill(rect, 0.0, true).0.width(), 0.0);
+        assert_eq!(horizontal_fill(rect, 1.0, true).0, rect);
+        assert_eq!(horizontal_fill(rect, 1.0, false).0, rect);
+    }
+
+    #[test]
+    fn fragments_of_one_word_are_shaped_together_on_rtl_lines() {
+        let word = |at_ms, end_ms, text: &str, space_before| crate::lyrics::Word {
+            at_ms,
+            end_ms,
+            text: text.into(),
+            space_before,
+            letters: false,
+            parts: Vec::new(),
+        };
+        let grouped = group_word_fragments(vec![
+            word(0, 400, "أنا", false),
+            word(400, 900, "لا", false),
+            word(900, 1_400, "أريد", true),
+        ]);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].text, "أنالا");
+        assert_eq!((grouped[0].at_ms, grouped[0].end_ms), (0, 900));
+        assert!(grouped[1].space_before);
+    }
+
+    #[test]
+    fn a_duet_row_hugs_the_right_edge() {
+        // A row ending at 70% of the column shifts right by the rest, so
+        // its end lands on the edge; a full row does not move.
+        assert_eq!(duet_shift(1000.0, 700.0), 300.0);
+        assert_eq!(duet_shift(1000.0, 1000.0), 0.0);
+        assert_eq!(duet_shift(1000.0, 1200.0), 0.0);
+    }
+
+    #[test]
+    fn a_click_seeks_with_the_fade_compensated() {
+        assert_eq!(seek_target(10_000), 9_700);
+        assert_eq!(seek_target(300), 0);
+        assert_eq!(seek_target(100), 0);
     }
 
     fn timed_syllables(spans: &[(u32, u32, &str)]) -> Vec<crate::lyrics::Syllable> {
@@ -2264,6 +3193,9 @@ mod tests {
     fn line(at_ms: u32, syllables: Vec<crate::lyrics::Syllable>) -> crate::lyrics::Line {
         crate::lyrics::Line {
             at_ms: Some(at_ms),
+            end_ms: None,
+            opposite_aligned: false,
+            background: Vec::new(),
             text: syllables
                 .iter()
                 .map(|syllable| syllable.text.trim())
@@ -2326,8 +3258,8 @@ mod tests {
         );
     }
 
-    /// Line-synced lyrics end where the next line starts, so they carry no
-    /// instrumental gap to draw dots in.
+    /// Line-synced lyrics without line ends run to the next line, so they
+    /// carry no instrumental gap to draw dots in.
     #[test]
     fn line_synced_lyrics_have_no_interludes() {
         let lyrics = Lyrics {
@@ -2336,6 +3268,36 @@ mod tests {
             ..Lyrics::default()
         };
         assert!(interludes(&lyrics).is_empty());
+    }
+
+    /// But a line-synced line whose own end leaves a long gap before the
+    /// next line gets its dots, with the line ending where its source
+    /// ends it rather than crawling to the next line.
+    #[test]
+    fn a_line_synced_line_with_an_end_leaves_room_for_dots() {
+        let ended = |at_ms, end_ms, text: &str| crate::lyrics::Line {
+            at_ms: Some(at_ms),
+            end_ms,
+            text: text.into(),
+            ..crate::lyrics::Line::default()
+        };
+        let lyrics = Lyrics {
+            lines: vec![
+                ended(1_000, Some(2_500), "gone"),
+                ended(9_000, None, "back"),
+            ],
+            synced: true,
+            ..Lyrics::default()
+        };
+        assert_eq!(vocal_end(&lyrics, 0), Some(2_500));
+        assert_eq!(
+            interludes(&lyrics),
+            vec![Interlude {
+                after: Some(0),
+                start_ms: 2_500,
+                end_ms: 9_000,
+            }]
+        );
     }
 
     /// The three dots take their turns one after another, and the group is
@@ -2450,9 +3412,13 @@ mod tests {
         let line = Rect::from_min_size(pos2(24.0, 1_000.0), vec2(680.0, 40.0));
         let target = sung_line_target(clip, line, SUNG_LINE_AT);
         assert_eq!(SUNG_LINE_AT, 0.5);
-        assert_eq!(target.top(), 720.0);
+        assert_eq!(SUNG_LINE_OFFSET, 60.0, "the reference's centre offset");
+        assert_eq!(target.top(), 780.0);
         let line_centre_after_scroll =
             clip.top() + (line.top() - target.top()) + line.height() / 2.0;
-        assert_eq!(line_centre_after_scroll, 400.0);
+        // Centre, less the 60-point push above it: the reference scrolls
+        // 60 points further than centre, putting the sung line above it
+        // (its virtualizer calls this the push above centre).
+        assert_eq!(line_centre_after_scroll, 340.0);
     }
 }
