@@ -7,7 +7,8 @@
 <p align="center"><strong>Spotify, native and fast.</strong><br>A lightweight music app for Linux, macOS, and Windows.</p>
 
 <p align="center">
-  <a href="https://spotifast.rocks/download/"><strong>Download</strong></a> ·
+  <a href="https://github.com/WanderingHumanid/spicyfast"><strong>Fork source</strong></a> ·
+  <a href="https://spotifast.rocks/download/"><strong>Upstream download</strong></a> ·
   <a href="https://spotifast.rocks/getting-started/">Getting started</a> ·
   <a href="https://spotifast.rocks/using-spotifast/">User guide</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -18,6 +19,11 @@
   <a href="https://spotifast.rocks/download/"><img src="https://img.shields.io/badge/Linux_%C2%B7_macOS_%C2%B7_Windows-24292f" alt="Linux, macOS, and Windows"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1ed760" alt="MIT license"></a>
 </p>
+
+> **This is [Spicyfast](https://github.com/WanderingHumanid/spicyfast), WanderingHumanid's fork of [Spotifast](https://github.com/crmne/spotifast).**
+> It keeps everything upstream does and adds Spotify-shaped layouts, the Lucid
+> theme, Spicy Lyrics, the Now Playing column and more. See
+> [what is different](#this-fork-spicyfast) or the [screenshots](#screenshots).
 
 Spotifast is a Spotify client written in Rust with
 [egui](https://www.egui.rs) and [fastframe](https://fastframe.dev), the
@@ -31,15 +37,59 @@ The interface includes complete
 **Playback needs Spotify Premium.** Free accounts can browse and search, but
 cannot play music through Spotifast.
 
-## This branch: `personal_tastes`
+## This fork: Spicyfast
 
-This is WanderingHumanid's personal fork of
-[Spotifast](https://github.com/crmne/spotifast), kept on the `personal_tastes`
-branch and synced with upstream `main` at 0.18.0. Everything upstream
-Spotifast does, this branch does too, on the newer code. On top of it sit the
-changes below, listed so it is obvious what is personal here and what is
-upstream. The [guides on this branch](docs/_guide/using-spotifast.md) cover
-the Lucid, Spicy Lyrics and Now playing details.
+[**Spicyfast**](https://github.com/WanderingHumanid/spicyfast) is
+WanderingHumanid's fork of [Spotifast](https://github.com/crmne/spotifast),
+kept on the `personal_tastes` branch and synced with upstream `main` at
+0.18.0. [Upstream Spotifast](https://github.com/crmne/spotifast) is the
+original project; this fork does everything it does, on the newer code, and
+adds the changes below. At a glance, it dresses Spotifast in **Spotify's own
+layouts**: the Lucid theme, Spicy Lyrics as a page and in full screen, and
+Spotify's Home, Search, top bar, library rail, Now Playing column and player
+bar.
+
+| | [Upstream Spotifast](https://github.com/crmne/spotifast) | This fork: [Spicyfast](https://github.com/WanderingHumanid/spicyfast) |
+|---|---|---|
+| **Who maintains it** | crmne and contributors | WanderingHumanid, on the `personal_tastes` branch, synced with upstream `main` at 0.18.0 |
+| **Look** | Light, Dark, Follow system and custom colours | The same, plus **Lucid**, a Spotify-shaped glass theme over the playing cover |
+| **Home, Search and chrome** | Spotifast's own layout | Spotify's layout under Lucid: filter chips, a featured release, the centred search pill, the home button and the cover rail |
+| **Lyrics** | The Lyrics panel | The same, plus **Spicy Lyrics** as a page and in full screen, animated word by word |
+| **Right-hand column** | Queue, lyrics and friends | The same, plus Spotify's **Now Playing** column |
+| **Opening** | Loading screens and the sign-in spinner | The **ASCII SPOTIFAST opening** over every loading wait |
+| **Getting a build** | [spotifast.rocks](https://spotifast.rocks/download/), Homebrew, AUR, DEB, RPM, Flatpak and the Windows installer | **No published builds**: build from source with `./update.sh` on Linux, `.\update.ps1` on Windows, or `cargo run --release` |
+
+### Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/images/personal-tastes/home.png" alt="Lucid Home with filter chips, a featured release, quick access and the Now Playing column" width="440">
+      <br><em>Lucid Home: Spotify's chips and shelves, quick access, and the Now Playing column.</em>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/images/personal-tastes/spicy-lyrics.png" alt="Spicy Lyrics as a page, with the Now Playing column beside it" width="440">
+      <br><em>Spicy Lyrics as a page, with the Now Playing column beside it.</em>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/images/personal-tastes/spicy-fullscreen.png" alt="Full-screen Spicy Lyrics with the cover on the left and the words on the right" width="440">
+      <br><em>Full-screen Spicy Lyrics: the cover and its controls on the left, the words on the right.</em>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/images/personal-tastes/now-playing.png" alt="The Now Playing column over a playlist page" width="440">
+      <br><em>The Now Playing column over a playlist, with its live lyrics block.</em>
+    </td>
+  </tr>
+</table>
+
+### What is different, in detail
+
+The changes below are personal to this fork, listed so it is obvious what is
+personal here and what is upstream. The
+[guides on this branch](docs/_guide/using-spotifast.md) cover the Lucid,
+Spicy Lyrics and Now playing details.
 
 The installers linked below (spotifast.rocks, Homebrew, AUR and the other
 packages) are upstream builds and do **not** include these changes. There are
@@ -61,7 +111,7 @@ To build this variant from source:
 
 ```sh
 git clone https://github.com/WanderingHumanid/spicyfast.git
-cd spotifast
+cd spicyfast
 git checkout personal_tastes
 cargo run --release
 ```
@@ -100,6 +150,8 @@ What did not change:
   bugs in upstream Spotifast belong [upstream](https://github.com/crmne/spotifast/issues).
 
 ![Spotifast Home with the playlist library, recommendations, queue, and player visible](docs/screenshot.png)
+
+*Upstream Spotifast, without this fork's changes.*
 
 <details>
 <summary><strong>Watch Spotifast in action</strong></summary>
@@ -141,12 +193,12 @@ Spotify lyrics without changing players.
 |---|---|
 | **Library and search** | Browse playlists, Liked Songs, albums, artists, and podcasts. Discover upcoming albums on artist pages and open their countdown to pre-save. Search the catalogue from Spotify's own search layout, with a browse grid and a page field, and edit playlists you own. Copy a song's link, title, or artists from its menu. |
 | **Local files** | Play the local files your playlists list from a folder you choose in Settings, at any sample rate. Names show spaces and accents correctly, including in cached playlists. |
-| **Lyrics** | Spotify lyrics when the playback session is signed in, with LRCLIB as fallback. Temporary LRCLIB overloads retry and try search; older cached lyrics remain available during outages. Spicy Lyrics sits in the right column and animates character by character when the source carries word timings, with the extension's own swell, lift and glow, three dots through instrumental breaks, and an honest line sweep otherwise. The optional **Settings > Lyrics > Word-level timings** provider adds character timings to songs Spotify times only by line, using a free Spicy Lyrics developer key. |
+| **Lyrics** | Spotify lyrics when the playback session is signed in, with LRCLIB as fallback. Temporary LRCLIB overloads retry and try search; older cached lyrics remain available during outages. Spicy Lyrics opens as its own page beside the Now Playing column and animates character by character when the source carries word timings, with the extension's own swell, lift and glow, three dots through instrumental breaks, and an honest line sweep otherwise. The optional **Settings > Lyrics > Word-level timings** provider adds character timings to songs Spotify times only by line, using a free Spicy Lyrics developer key. |
 | **Spotify Connect** | Play on this computer or control playback on your other devices, including Google Cast speakers and groups. Cast devices appear as they are discovered; frequently and recently chosen outputs rise to the top. Remote volume keeps your chosen level while Spotify updates. |
 | **Queue** | Add songs to the queue, or choose **Play next** to put a song or selection first when playing on this computer. |
 | **Themes** | Choose light, dark, system appearance, the Lucid theme, or custom colours, with one theme for light mode and one for dark mode that switch with the system. Lucid floats its rounded panels over a blurred playing cover. On Omarchy, follow your desktop theme, in the panel, selection and muted shades each theme defines ([details](https://spotifast.rocks/settings-and-files/#follow-an-omarchy-theme)). |
-| **Now playing** | The wave button in the player bar opens a column with the playing song, a short live piece of Spicy Lyrics, the artist's popular songs and related artists, and the known credits. A new song opens it on its own. (This branch; see [above](#this-branch-personal_tastes).) |
-| **Opening** | Launching assembles an ASCII SPOTIFAST wordmark out of noise over falling characters, then dissolves into Home. It covers every loading wait, signing in and Soloist verifying included, plays again when a new one starts, and stays still under reduced motion. (This branch; see [above](#this-branch-personal_tastes).) |
+| **Now playing** | The wave button in the player bar opens a column with the playing song, a short live piece of Spicy Lyrics, the artist's popular songs and related artists, and the known credits. A new song opens it on its own. (This branch; see [above](#this-fork-spicyfast).) |
+| **Opening** | Launching assembles an ASCII SPOTIFAST wordmark out of noise over falling characters, then dissolves into Home. It covers every loading wait, signing in and Soloist verifying included, plays again when a new one starts, and stays still under reduced motion. (This branch; see [above](#this-fork-spicyfast).) |
 | **Desktop controls** | Use keyboard shortcuts and media keys. Keep music playing from the tray when supported by your desktop and settings, and start Spotifast with your computer, with its window or in the tray. |
 | **Winamp mini player** | Use classic skins with an equalizer, playlist, and animated sound displays. |
 | **MilkDrop** | Watch music-reactive visuals in a separate window or full screen. See platform availability below. |
@@ -155,7 +207,7 @@ Spotify lyrics without changing players.
 
 These installers are upstream Spotifast builds. For this branch's Lucid theme,
 Spicy Lyrics, Now playing column and ASCII opening, build from source as
-[shown above](#this-branch-personal_tastes).
+[shown above](#this-fork-spicyfast).
 
 | Platform | Installation |
 |---|---|
@@ -165,7 +217,7 @@ Spicy Lyrics, Now playing column and ASCII opening, build from source as
 | **Debian, Ubuntu** | The [DEB package](https://spotifast.rocks/download/#debian-and-ubuntu), then `sudo apt install ./spotifast_*.deb` |
 | **Fedora** | The [RPM package](https://spotifast.rocks/download/#fedora), then `sudo dnf install ./spotifast-*.rpm` |
 | **Other Linux** | Find Flatpak, AppImage, Nix, and other options on the [Download page](https://spotifast.rocks/download/#linux). |
-| **From source** | Follow [Build from source](https://spotifast.rocks/getting-started/#build-from-source) for dependencies and commands. For this branch, clone the fork and check out `personal_tastes` instead (see [above](#this-branch-personal_tastes)); on Linux `./update.sh` installs the build for your user. |
+| **From source** | Follow [Build from source](https://spotifast.rocks/getting-started/#build-from-source) for dependencies and commands. For this branch, clone the fork and check out `personal_tastes` instead (see [above](#this-fork-spicyfast)); on Linux `./update.sh` installs the build for your user. |
 
 ## Start listening
 

@@ -867,21 +867,21 @@ the sung line to reach its follow position about a fifth of the way down.
 Untimed lyrics stop with only a small margin below the last line.
 
 The sparkles button beside the microphone, in the player bar, opens **Spicy
-Lyrics** in the right column, beside the page, as the extension sits in the
-Spotify client. The page keeps its place. The expand button in the column,
-**F**, or the player bar's expand button goes full screen; **Esc** or the
-shrink button returns to the column, and the close button closes it.
+Lyrics** as a page of its own, with the Now Playing column beside it, as the
+extension sits in the Spotify client. The page's floating toolbar, **F**, or
+the player bar's expand button goes full screen; **Esc** or the shrink button
+returns to the page, and the close button closes it. Home leaves the page.
 
 A syllable held for at least a second splits into letters, and each letter swells,
 lifts and glows on its own span as it is sung. Damped springs chase Spicy Lyrics'
 own scale, lift and glow curves at its own frequencies and damping, the
 motion it uses in the Spotify client. Each word
 fills from left to right as it is sung, while the words around it stay dimmer,
-and the active line stays centred in the column, a touch above centre as the
+and the active line stays centred on the page, a touch above centre as the
 extension sets it. The fill edge is a soft band
 rather than a hard cut, and lines further from the active one soften behind a
 growing shadow, the extension's depth of field, at the same sung and unsung
-brightness in the column and full screen alike. Pointing at a line
+brightness on the page and in full screen alike. Pointing at a line
 brings it forward behind a rounded highlight, and a static song uses the
 smaller, lighter text the extension gives untimed lyrics. Those letter timings
 appear
@@ -897,7 +897,7 @@ wrap narrower so the two read as separate columns; background vocals the
 source carries are drawn smaller and dimmer under the line they echo.
 
 When the words stop for three seconds or more and only the music plays, the
-column draws Spicy Lyrics' interlude: three dots that swell, lift and glow in
+page draws Spicy Lyrics' interlude: three dots that swell, lift and glow in
 turn, then fade out before the next word arrives. The pause takes no room in
 the sheet until the words reach it: its gap opens as the vocals stop and closes
 again before the next line, so no blank stretches sit between the lines. Lines fade between their
@@ -920,8 +920,9 @@ a short live piece of Spicy Lyrics, the artist, their popular songs, related
 artists, and the credits Spotifast knows. A different song starting opens the
 column on its own; resuming the same song after a pause leaves it as you left
 it, and a queue, lyrics or friend activity column you already have open is
-left alone. The expand button opens Spicy Lyrics in the column, and the close
-button closes the panel.
+left alone. The block's round buttons open the Spicy Lyrics page, go full
+screen, or switch to the ordinary lyrics column, and the close button closes
+the panel.
 
 Between the song's likes and queue controls and **Next in queue**, the column
 carries a compact Spicy Lyrics block: five lines around the sung one, drawn by
