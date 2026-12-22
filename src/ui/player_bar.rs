@@ -48,7 +48,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let fill = eased_fill(ui.ctx(), palette.panel, app.now_playing_tint());
     let frame = if super::lucid::enabled(app) {
-        super::lucid::player_frame(app).fill(super::lucid::glass(app, fill))
+        let glass = if palette.dark
+            && app.settings.lucid_background == crate::settings::LucidBackground::Cover
+            && app.settings.lucid_glass != crate::settings::LucidGlass::Off
+        {
+            let alpha = if app.settings.lucid_glass == crate::settings::LucidGlass::Clear {
+                198
+            } else {
+                222
+            };
+            Color32::from_rgba_unmultiplied(
+                palette.panel.r() / 4,
+                palette.panel.g() / 3,
+                palette.panel.b() / 3,
+                alpha,
+            )
+        } else {
+            super::lucid::glass(app, fill)
+        };
+        let mut frame = super::lucid::player_frame(app).fill(glass);
+        if crate::spicy::enabled(app) || (palette.dark && glass.a() < 255) {
+            frame.shadow = egui::epaint::Shadow::NONE;
+            frame.stroke.color = palette.text.gamma_multiply(0.10);
+            frame.corner_radius = egui::CornerRadius::same(8);
+        }
+        frame
     } else {
         Frame::new()
             .fill(fill)
@@ -628,7 +652,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         // A liked heart stays green under the pointer, like shuffle.
         let (icon, color, hover, tooltip) = if saved {
             (
-                Icon::HeartFilled,
+                Icon::Check,
                 palette.accent,
                 palette.accent_hover,
                 gettext(app.locale, "Add to playlist"),
@@ -650,7 +674,20 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
                 .max_rect(heart_rect)
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
-        let response = theme::icon_button(&mut heart_ui, icon, 17.0, color, hover, &tooltip);
+        let response = if saved && super::lucid::enabled(app) {
+            ui.painter()
+                .circle_filled(heart_rect.center(), 8.0, palette.accent);
+            theme::icon_button(
+                &mut heart_ui,
+                icon,
+                11.0,
+                palette.on_accent,
+                palette.window,
+                &tooltip,
+            )
+        } else {
+            theme::icon_button(&mut heart_ui, icon, 17.0, color, hover, &tooltip)
+        };
         let popup_id = egui::Id::unique(LIKED_POPUP_ID);
         let query_id = popup_id.with("query");
         let checks_id = popup_id.with("checks");
@@ -849,23 +886,33 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
         };
         let hover = palette.text_hover();
         let id = transport_id(ui, "play");
-        if theme::circle_button_in_cell(
-            ui,
-            id,
-            disc,
-            icon,
-            46.0,
-            palette.text,
-            hover,
-            palette.window,
-            &if playing {
-                gettext(app.locale, "Pause")
-            } else {
-                gettext(app.locale, "Play")
-            },
-        )
-        .clicked()
-        {
+        let label = gettext(app.locale, if playing { "Pause" } else { "Play" });
+        let response = if super::lucid::enabled(app) {
+            theme::icon_button_in_cell(
+                ui,
+                id,
+                disc,
+                icon,
+                22.0,
+                palette.text,
+                hover,
+                hidden,
+                &label,
+            )
+        } else {
+            theme::circle_button_in_cell(
+                ui,
+                id,
+                disc,
+                icon,
+                46.0,
+                palette.text,
+                hover,
+                palette.window,
+                &label,
+            )
+        };
+        if response.clicked() {
             app.actions.push(Action::TogglePlay);
         }
     }

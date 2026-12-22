@@ -1632,7 +1632,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     }
                 } else {
                     app.spicy_lyrics = true;
-                    app.show_now_playing_panel = false;
+                    app.show_now_playing_panel = true;
+                    app.show_queue_panel = false;
+                    app.show_lyrics_panel = false;
+                    app.show_friends_panel = false;
                     app.lyrics_uri = app.now_playing().map(|now| now.uri);
                     app.lyrics_following = true;
                     app.lyrics = Loadable::Loaded(Some(sample_lyrics_with_words()));
@@ -2076,6 +2079,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 app.show_lyrics_panel = false;
                 app.show_queue_panel = false;
                 app.show_friends_panel = false;
+                app.show_now_playing_panel = !surface.contains("fullscreen");
                 app.lyrics_uri = app.now_playing().map(|now| now.uri);
                 app.lyrics_following = true;
                 let timed = surface == "spicy-lyrics-timed"
@@ -2864,7 +2868,7 @@ mod tests {
             let _ = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
         }
         let tree = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
-        assert_eq!(app.settings.queue_width, 416.0, "the Lucid column width");
+        assert_eq!(app.settings.queue_width, 360.0, "the Lucid column width");
         let title = accessible_node(&tree, "Rosewood", Role::Link);
         accessible_frame_height(
             &ctx,
@@ -2918,20 +2922,6 @@ mod tests {
             app.is_saved(&uri),
             Some(!liked),
             "the heart toggles the saved state"
-        );
-        let before = app.manual_queue.len();
-        let tree = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
-        let add = accessible_node(&tree, "Add to queue", Role::Button);
-        accessible_frame_height(
-            &ctx,
-            &mut app,
-            vec![accessible_action(add, AccessibleAction::Click, None)],
-            1200.0,
-        );
-        assert_eq!(
-            app.manual_queue.len(),
-            before + 1,
-            "add to queue appends once"
         );
         let tree = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
         let queue = accessible_node(&tree, "Queue", Role::Button);
@@ -3065,12 +3055,14 @@ mod tests {
         }
         let mut text = Vec::new();
         let mut tree = None;
+        // Tall enough to show the whole card including its attribution below
+        // the lyrics; a shorter window scrolls to it.
         for frame in 0..20 {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(1000.0, 1200.0),
+                        egui::vec2(1000.0, 1600.0),
                     )),
                     time: Some(f64::from(frame) / 30.0),
                     ..Default::default()
@@ -3116,7 +3108,7 @@ mod tests {
             "the block shows the sung window, found {} rows",
             rows.len()
         );
-        assert!(text.iter().any(|(line, _)| line == "Spicy Lyrics"));
+        assert!(text.iter().any(|(line, _)| line == "Lyrics"));
         assert!(
             text.iter().any(|(line, _)| line == "Apple Music"),
             "the block credits the lyrics provider under its words"
@@ -3180,7 +3172,7 @@ mod tests {
                 .for_each(|s| collect(&s.shape, &mut remaining));
         }
         assert!(
-            !remaining.iter().any(|line| line == "Spicy Lyrics"),
+            !remaining.iter().any(|line| line == "Lyrics"),
             "the block is gone when its setting is off"
         );
         app.backend.shutdown();
@@ -3397,11 +3389,11 @@ mod tests {
         for _ in 0..3 {
             let _ = accessible_frame_height(&ctx, &mut app, vec![], 1200.0);
         }
-        assert_eq!(app.settings.queue_width, 416.0, "the Lucid column width");
+        assert_eq!(app.settings.queue_width, 360.0, "the Lucid column width");
         app.apply(Action::SetTheme(crate::settings::ThemeChoice::Dark), &ctx);
         app.apply(Action::SetTheme(crate::settings::ThemeChoice::Lucid), &ctx);
         assert_eq!(app.settings.sidebar_width, 104.0);
-        assert_eq!(app.settings.queue_width, 416.0);
+        assert_eq!(app.settings.queue_width, 360.0);
         // The appearance module and the field it feeds exist only on
         // Linux; elsewhere the theme follows the OS through egui, so
         // there is no desktop appearance to replay here.

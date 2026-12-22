@@ -9,7 +9,7 @@ use egui::Ui;
 use crate::app::App;
 use crate::theme::Palette;
 
-pub fn side_panel(_: &mut App, _: &mut Ui) {}
+pub fn page(_: &mut App, _: &mut Ui) {}
 
 pub fn fullscreen(_: &mut App, _: &mut Ui) {}
 

@@ -22,6 +22,39 @@ pub const CARD_ART: f32 = CARD_WIDTH - 40.0;
 pub const CARD_GAP: f32 = 8.0;
 pub const PAGE_PADDING: f32 = 24.0;
 
+/// The width a card draws at right now. Lucid's Home shelves set a fluid
+/// width so a whole number of columns fills their row beside the right panel.
+/// Every other view keeps [`CARD_WIDTH`].
+fn card_width_id() -> egui::Id {
+    egui::Id::unique("widgets-card-width")
+}
+
+pub fn set_card_width(ui: &Ui, width: f32) {
+    ui.data_mut(|data| data.insert_temp(card_width_id(), width));
+}
+
+pub fn clear_card_width(ui: &Ui) {
+    ui.data_mut(|data| data.remove_temp::<f32>(card_width_id()));
+}
+
+pub fn card_width(ui: &Ui) -> f32 {
+    ui.data(|data| data.get_temp::<f32>(card_width_id()))
+        .unwrap_or(CARD_WIDTH)
+}
+
+fn card_padding(ui: &Ui) -> f32 {
+    if ui.data(|d| d.get_temp::<f32>(card_width_id()).is_some()) {
+        12.0
+    } else {
+        20.0
+    }
+}
+
+/// Match the image request to the visible cover inside the card.
+pub fn card_art_width(ui: &Ui) -> f32 {
+    (card_width(ui) - 2.0 * card_padding(ui)).max(1.0)
+}
+
 /// Names where the words came from, at the end of the scroll. The Spicy
 /// Lyrics API requires this notice, so it is part of both lyrics views.
 pub fn lyrics_attribution(
@@ -401,7 +434,27 @@ fn paint_cover_url(
     shift_thumbnail: bool,
     opacity: f32,
 ) -> bool {
-    let CoverAt { url, rect, corner } = cover;
+    let Some(texture) = cover_texture(ui, cover.url, cover.rect, art) else {
+        return false;
+    };
+    paint_cover_texture(
+        ui,
+        texture,
+        cover.rect,
+        cover.corner,
+        shift_thumbnail,
+        opacity,
+    );
+    true
+}
+
+/// Share the tracked cover texture with the full-screen artwork fade.
+pub(crate) fn cover_texture(
+    ui: &Ui,
+    url: &str,
+    rect: Rect,
+    art: Option<&crate::images::ArtLoader>,
+) -> Option<egui::load::SizedTexture> {
     if let Some(art) = art {
         art.touch(url);
     }
@@ -413,7 +466,7 @@ fn paint_cover_url(
         .show_loading_spinner(false);
     let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
     else {
-        return false;
+        return None;
     };
     match art {
         Some(art) => {
@@ -433,8 +486,7 @@ fn paint_cover_url(
         // as soon as egui holds the texture.
         None => crate::images::forget_decoded(ui.ctx(), uri),
     }
-    paint_cover_texture(ui, texture, rect, corner, shift_thumbnail, opacity);
-    true
+    Some(texture)
 }
 
 fn paint_cover_texture(
@@ -2968,6 +3020,8 @@ pub struct CardResponse {
 pub struct CardCover {
     /// A circular cover, as an artist's portrait.
     pub circular: bool,
+    /// Personal mixes carry their names on the artwork.
+    pub title_on_art: bool,
     /// Hover offers a play control; cards that only navigate leave it off.
     pub playable: bool,
     /// The card's context is the one playing, so the control pauses.
@@ -2995,11 +3049,11 @@ impl CardCover {
 
 /// Fixed height of a [`card`] row for virtualised grids.
 pub fn card_row_height(ui: &mut Ui) -> f32 {
-    const PAD: f32 = 20.0;
+    let pad = card_padding(ui);
     const TITLE_GAP: f32 = 10.0;
     const SUBTITLE_GAP: f32 = 2.0;
     const BOTTOM_PAD: f32 = 8.0;
-    let image_size = CARD_ART;
+    let image_size = card_art_width(ui);
     let title_font = theme::semibold(18.0);
     let subtitle_font = theme::regular(15.0);
     let (title_row, subtitle_row) = ui.fonts_mut(|fonts| {
@@ -3008,7 +3062,7 @@ pub fn card_row_height(ui: &mut Ui) -> f32 {
             fonts.row_height(&subtitle_font),
         )
     });
-    PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD
+    pad + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD
 }
 
 /// A cover-and-title card for grids and shelves.
@@ -3021,16 +3075,18 @@ pub fn card(
     cover: CardCover,
 ) -> CardResponse {
     let CardCover {
+        title_on_art,
         circular,
         playable,
         playing,
     } = cover;
     let palette = app.palette;
-    const PAD: f32 = 20.0;
     const TITLE_GAP: f32 = 10.0;
     const SUBTITLE_GAP: f32 = 2.0;
     const BOTTOM_PAD: f32 = 8.0;
-    let image_size = CARD_ART;
+    let width = card_width(ui);
+    let image_size = card_art_width(ui);
+    let pad = card_padding(ui);
     let text_width = image_size;
     let title_font = theme::semibold(18.0);
     let subtitle_font = theme::regular(15.0);
@@ -3044,10 +3100,11 @@ pub fn card(
             fonts.row_height(&subtitle_font),
         )
     });
+    let title_row = if title_on_art { 0.0 } else { title_row };
     let height =
-        PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD;
-    let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click());
-    let image_rect = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(image_size));
+        pad + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let image_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(image_size));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::Role::Button,
@@ -3061,7 +3118,22 @@ pub fn card(
     let mut play = false;
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
-        if hovered {
+        if crate::lucid::enabled(app) {
+            let fill = if hovered {
+                palette.text.gamma_multiply(0.10)
+            } else if palette.dark {
+                Color32::from_black_alpha(55)
+            } else {
+                Color32::from_white_alpha(70)
+            };
+            ui.painter().rect_filled(rect, 12.0, fill);
+            ui.painter().rect_stroke(
+                rect,
+                12.0,
+                Stroke::new(1.0, palette.text.gamma_multiply(0.13)),
+                egui::StrokeKind::Inside,
+            );
+        } else if hovered {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(theme::RADIUS),
@@ -3081,18 +3153,22 @@ pub fn card(
             if circular { Icon::User } else { Icon::Music },
             Some(app.backend.art()),
         );
-        let text_left = rect.left() + PAD;
-        let title_galley = ellipsized(ui, title, title_font, palette.text, text_width, 1);
+        let text_left = rect.left() + pad;
         let title_rect = Rect::from_min_size(
             pos2(text_left, image_rect.bottom() + TITLE_GAP),
             vec2(text_width, title_row),
         );
-        let title_pos = match title_galley.job.halign {
-            Align::RIGHT => pos2(title_rect.right(), title_rect.top()),
-            Align::Center => pos2(title_rect.center().x, title_rect.top()),
-            _ => title_rect.min,
-        };
-        ui.painter().galley(title_pos, title_galley, palette.text);
+        if !title_on_art {
+            let title_galley = ellipsized(ui, title, title_font, palette.text, text_width, 1);
+            let title_pos = match title_galley.job.halign {
+                Align::RIGHT => pos2(title_rect.right(), title_rect.top()),
+                Align::Center => pos2(title_rect.center().x, title_rect.top()),
+                _ => title_rect.min,
+            };
+            ui.painter().galley(title_pos, title_galley, palette.text);
+        } else {
+            response.clone().on_hover_text(title);
+        }
         let subtitle_galley = ellipsized(
             ui,
             subtitle,
@@ -3307,9 +3383,11 @@ fn skeleton_cards_sized(
     height: f32,
 ) {
     let fill = skeleton_fill(palette);
-    const PAD: f32 = 20.0;
+    let pad = card_padding(ui);
+    let width = card_width(ui);
+    let art_size = card_art_width(ui);
     for index in 0..count {
-        let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         if index == 0 {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Label, true, gettext(locale, "Loading…"))
@@ -3319,17 +3397,17 @@ fn skeleton_cards_sized(
             continue;
         }
         let painter = ui.painter();
-        let art = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(CARD_ART));
-        let radius = if round { CARD_ART / 2.0 } else { 6.0 };
+        let art = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(art_size));
+        let radius = if round { art_size / 2.0 } else { 6.0 };
         painter.rect_filled(art, CornerRadius::same(radius as u8), fill);
         let title = Rect::from_min_size(
             pos2(art.left(), art.bottom() + 12.0),
-            vec2(CARD_ART * skeleton_share(index, 0), 12.0),
+            vec2(art_size * skeleton_share(index, 0), 12.0),
         );
         painter.rect_filled(title, CornerRadius::same(4), fill);
         let subtitle = Rect::from_min_size(
             pos2(art.left(), title.bottom() + 8.0),
-            vec2(CARD_ART * skeleton_share(index, 1), 9.0),
+            vec2(art_size * skeleton_share(index, 1), 9.0),
         );
         painter.rect_filled(subtitle, CornerRadius::same(4), fill);
     }
@@ -3729,7 +3807,7 @@ pub fn search_field_sized(
     width: f32,
     height: f32,
 ) -> egui::Response {
-    let font_size = if height > 40.0 { 15.0 } else { 14.0 };
+    let font_size = if height > 40.0 { 17.0 } else { 14.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let has_focus = ui.memory(|memory| memory.has_focus(id));
     let fill = if has_focus {
@@ -3737,24 +3815,34 @@ pub fn search_field_sized(
     } else {
         palette.surface
     };
-    ui.painter().rect_filled(rect, height / 2.0, fill);
+    let radius = if height > 40.0 { 8.0 } else { height / 2.0 };
+    ui.painter().rect_filled(rect, radius, fill);
+    if height > 40.0 && !has_focus {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, palette.text.gamma_multiply(0.15)),
+            egui::StrokeKind::Inside,
+        );
+    }
     if has_focus {
         ui.painter().rect_stroke(
             rect,
-            height / 2.0,
+            radius,
             Stroke::new(1.5, palette.text.gamma_multiply(0.6)),
             egui::StrokeKind::Inside,
         );
     }
+    let icon_size = if height > 40.0 { 23.0 } else { 16.0 };
     let icon_rect = Rect::from_center_size(
         pos2(rect.left() + height * 0.53, rect.center().y),
-        Vec2::splat(16.0),
+        Vec2::splat(icon_size),
     );
     Icon::Search
-        .image(palette.secondary, 16.0)
+        .image(palette.secondary, icon_size)
         .paint_at(ui, icon_rect);
     let field_rect = Rect::from_min_max(
-        pos2(rect.left() + height * 0.53 + 16.0, rect.top() + 1.0),
+        pos2(rect.left() + height * 0.53 + icon_size, rect.top() + 1.0),
         pos2(rect.right() - 30.0, rect.bottom() - 1.0),
     );
     let mut child = ui.new_child(

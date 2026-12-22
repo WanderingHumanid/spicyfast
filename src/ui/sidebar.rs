@@ -541,7 +541,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         || app.show_lyrics_panel
         || app.show_friends_panel
         || app.show_now_playing_panel
-        || app.spicy_lyrics
     {
         theme::SIDE_PANEL_MIN_WIDTH
     } else {
@@ -616,33 +615,43 @@ fn rail_contents(app: &mut App, ui: &mut egui::Ui) {
         reserve_expanded_art(ui, rect);
     }
     ui.add_space(4.0);
-    let (head_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-    let mut head = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(head_rect)
-            .layout(Layout::left_to_right(Align::Center)),
+    // Spotify's rail stacks the library and create controls above the
+    // playlist covers, centred in the narrow column.
+    let head = Rect::from_min_size(
+        pos2(ui.max_rect().left(), ui.cursor().top()),
+        vec2(ui.available_width(), 84.0),
     );
-    theme::icon(&mut head, Icon::Library, 21.0, palette.secondary);
-    head.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        if theme::icon_button(
-            ui,
-            Icon::Plus,
-            16.0,
-            palette.secondary,
-            palette.text,
-            &gettext(locale, "Create a playlist"),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ShowDialog(Dialog::CreatePlaylist {
-                name: String::new(),
-                public: false,
-                add_uris: Vec::new(),
-            }));
-        }
-    });
-    ui.add_space(6.0);
+    let mut stack = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(head)
+            .layout(Layout::top_down(Align::Center)),
+    );
+    stack.spacing_mut().item_spacing.y = 2.0;
+    theme::icon_button(
+        &mut stack,
+        Icon::Library,
+        22.0,
+        palette.secondary,
+        palette.text,
+        &gettext(locale, "Your Library"),
+    );
+    if theme::icon_button(
+        &mut stack,
+        Icon::Plus,
+        18.0,
+        palette.secondary,
+        palette.text,
+        &gettext(locale, "Create a playlist"),
+    )
+    .clicked()
+    {
+        app.actions.push(Action::ShowDialog(Dialog::CreatePlaylist {
+            name: String::new(),
+            public: false,
+            add_uris: Vec::new(),
+        }));
+    }
+    ui.add_space(84.0 + 17.0);
     let mut entries = Vec::new();
     playlist_rows(app, LibrarySort::Spotify, "", &mut entries);
     egui::ScrollArea::vertical()
@@ -653,10 +662,10 @@ fn rail_contents(app: &mut App, ui: &mut egui::Ui) {
             for entry in entries.iter().filter(|entry| entry.folder.is_none()) {
                 let current = app.page() == &entry.page;
                 let (rect, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 68.0), Sense::click());
-                let side = 64.0;
-                let cover = Rect::from_min_size(
-                    pos2(rect.left(), rect.center().y - side / 2.0),
+                    ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
+                let side = 48.0;
+                let cover = Rect::from_center_size(
+                    pos2(rect.center().x, rect.center().y),
                     Vec2::splat(side),
                 );
                 if response.hovered() {

@@ -15,7 +15,9 @@ use crate::theme::Palette;
 pub const GAP: f32 = 8.0;
 pub const RADIUS: u8 = 16;
 pub const PLAYER_RADIUS: u8 = 12;
-pub const RAIL_WIDTH: f32 = 104.0;
+pub const RAIL_WIDTH: f32 = 76.0;
+pub const TOPBAR_HEIGHT: f32 = 56.0;
+pub const SEARCH_HEIGHT: f32 = 34.0;
 pub const PLAYER_CARD_HEIGHT: f32 = 72.0;
 
 pub fn enabled(_: &App) -> bool {

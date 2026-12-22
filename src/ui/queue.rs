@@ -43,24 +43,42 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         app.settings.queue_width,
         ui.available_width() - super::topbar::least_width(ui.ctx()),
     );
+    let frame = if super::lucid::enabled(app) {
+        let surface = if palette.dark {
+            palette.surface
+        } else {
+            palette.panel
+        };
+        super::lucid::card(app, super::lucid::RADIUS)
+            .fill(super::lucid::glass(app, surface))
+            .inner_margin(Margin::symmetric(12, 12))
+            .outer_margin(Margin {
+                left: 0,
+                right: 8,
+                top: 8,
+                bottom: 8,
+            })
+    } else {
+        Frame::new()
+            .fill(palette.panel)
+            .inner_margin(Margin::symmetric(12, 12))
+    };
     let panel = egui::Panel::right("queue-panel")
         .resizable(true)
         .default_size(app.settings.queue_width)
         .size_range(fit.range.clone())
         .show_separator_line(false)
-        .frame(
-            Frame::new()
-                .fill(palette.panel)
-                .inner_margin(Margin::symmetric(12, 12)),
-        );
+        .frame(frame);
     let response = panel.show(ui, |ui| {
-        let window_controls = super::window_controls_reservation(
-            ui.ctx(),
-            app.show_queue_panel,
-            app.show_lyrics_panel,
-            ui.available_width(),
-        );
-        ui.add_space(window_controls.queue_top);
+        if !super::lucid::enabled(app) {
+            let window_controls = super::window_controls_reservation(
+                ui.ctx(),
+                app.show_queue_panel,
+                app.show_lyrics_panel,
+                ui.available_width(),
+            );
+            ui.add_space(window_controls.queue_top);
+        }
         // Measure buttons first and give the remaining width to the chips.
         // Without `shrink_left`, wrapped chips can overlap the close button.
         let tab = app.queue_tab;

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align, CornerRadius, Galley, Layout, Sense, Vec2, pos2, vec2};
+use egui::{Align, CornerRadius, Galley, Layout, Sense, UiBuilder, Vec2, pos2, vec2};
 
 use crate::api::models::pick_image;
 use crate::app::App;
@@ -30,7 +30,7 @@ const UPDATE_BADGE_PADDING: f32 = 32.0;
 const SEARCH_IDEAL: f32 = 200.0;
 const SEARCH_MAX: f32 = 440.0;
 /// Lucid's search pill spans the middle of its one full-width bar.
-const LUCID_SEARCH: f32 = 640.0;
+const LUCID_SEARCH: f32 = 472.0;
 const SEARCH_FLOOR: f32 = 130.0;
 // After the badges collapse, a right panel can leave less than 130 points.
 // Keep the original 80-point minimum inside the page's own toolbar.
@@ -162,6 +162,7 @@ fn nav_button(
     icon: Icon,
     enabled: bool,
     tooltip: &str,
+    circle: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
         Vec2::splat(32.0),
@@ -178,7 +179,9 @@ fn nav_button(
         } else {
             egui::Color32::from_black_alpha(20)
         };
-        ui.painter().circle_filled(rect.center(), 16.0, fill);
+        if circle {
+            ui.painter().circle_filled(rect.center(), 16.0, fill);
+        }
         let color = if !enabled {
             palette.dim
         } else if response.hovered() || response.has_focus() {
@@ -196,9 +199,123 @@ fn nav_button(
     }
 }
 
+/// The back and forward arrows inside one dark pill, as Lucid draws them in
+/// Spotify's top bar.
+fn lucid_nav_group(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    locale: crate::i18n::Locale,
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(72.0, 40.0), Sense::hover());
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 2.0;
+    if nav_button(
+        &mut row,
+        palette,
+        Icon::ChevronLeft,
+        app.can_go_back(),
+        &gettext(locale, "Back"),
+        false,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::Back);
+    }
+    if nav_button(
+        &mut row,
+        palette,
+        Icon::ChevronRight,
+        app.can_go_forward(),
+        &gettext(locale, "Forward"),
+        false,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::Forward);
+    }
+}
+
+/// Lucid's leading `...` control: the app menu sits behind three quiet dots
+/// at the far left of Spotify's bar.
+fn lucid_more_button(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    locale: crate::i18n::Locale,
+) {
+    let tooltip = gettext(locale, "More options");
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tooltip));
+    if ui.is_rect_visible(rect) {
+        theme::paint_icon(ui, Icon::Ellipsis, rect, 28.0, palette.text);
+    }
+    theme::focus_ring(ui, &response);
+    let response = response.on_hover_text(tooltip.as_ref());
+    fastframe_ui::Menu::new()
+        .min_width(200.0)
+        .max_width(220.0)
+        .placement(fastframe_ui::PopoverPlacement::BottomStart)
+        .show(&response, |menu| {
+            menu.ui().add_space(4.0);
+            if super::widgets::menu_item(
+                menu,
+                palette,
+                Some(Icon::Settings),
+                &gettext(locale, "Settings"),
+            ) {
+                app.actions.push(Action::Open(Page::Settings));
+            }
+            if super::widgets::menu_item(
+                menu,
+                palette,
+                Some(Icon::Info),
+                &gettext(locale, "Keyboard shortcuts"),
+            ) {
+                app.actions
+                    .push(Action::ShowDialog(crate::model::Dialog::Shortcuts));
+            }
+            if super::widgets::menu_item(
+                menu,
+                palette,
+                Some(Icon::Refresh),
+                &gettext(locale, "Check for updates"),
+            ) {
+                app.actions.push(Action::CheckForUpdates);
+            }
+        });
+}
+
+/// Lucid's home button: a rounded square as tall as the search pill beside
+/// it, instead of the plain header's small circle.
+fn lucid_home_button(ui: &mut egui::Ui, palette: &Palette, tooltip: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(50.0), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, 8.0, palette.surface.gamma_multiply(0.7));
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            egui::Stroke::new(1.0, palette.text.gamma_multiply(0.15)),
+            egui::StrokeKind::Inside,
+        );
+        theme::paint_icon(ui, Icon::House, rect, 22.0, palette.text);
+    }
+    theme::focus_ring(ui, &response);
+    response.on_hover_text(tooltip)
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
+    let lucid = super::lucid::enabled(app);
     let width = ui.available_width();
     let mut window_controls = super::window_controls_reservation(
         ui.ctx(),
@@ -214,7 +331,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Where the titlebar used to be: the bar grows upwards into that space and
     // its empty parts drag the window.
     let inset = theme::titlebar_inset(ui.ctx());
-    let content_height = theme::top_bar_height() + inset;
+    let bar_height = if lucid {
+        super::lucid::TOPBAR_HEIGHT
+    } else {
+        theme::top_bar_height()
+    };
+    let content_height = bar_height + inset;
     if fastframe_titlebar::enabled() {
         fastframe_titlebar::drag(
             ui,
@@ -231,7 +353,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         0.0
     };
+    let bar_top = ui.cursor().min.y;
     ui.add_space(window_controls.topbar_top + top_padding);
+    if lucid && window_controls.topbar_width > 0.0 && fastframe_titlebar::enabled() {
+        // Spotify sets the caption buttons on a dark strip at the end of its
+        // full-width top bar, darker than the cover behind the rest.
+        let strip = egui::Rect::from_min_size(
+            pos2(width - window_controls.topbar_width, bar_top),
+            vec2(window_controls.topbar_width, content_height),
+        );
+        ui.painter().rect_filled(
+            strip,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(8, 13, 16, 245),
+        );
+    }
     ui.allocate_ui_with_layout(
         vec2(width, content_height - top_padding),
         Layout::left_to_right(Align::Center),
@@ -248,6 +384,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         &gettext(locale, "Show sidebar (Ctrl+B)"),
                         &gettext(locale, "Show sidebar (Cmd+B)"),
                     ),
+                    true,
                 )
                 .clicked()
                 {
@@ -256,39 +393,49 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(2.0);
             }
             if !app.settings.sidebar_visible
-                && nav_button(ui, &palette, Icon::House, true, &gettext(locale, "Home")).clicked()
+                && nav_button(
+                    ui,
+                    &palette,
+                    Icon::House,
+                    true,
+                    &gettext(locale, "Home"),
+                    true,
+                )
+                .clicked()
             {
                 app.actions.push(Action::Open(Page::Home));
             }
-            if nav_button(
-                ui,
-                &palette,
-                Icon::ChevronLeft,
-                app.can_go_back(),
-                &gettext(locale, "Back"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::Back);
+            if lucid && app.settings.sidebar_visible {
+                lucid_more_button(app, ui, &palette, locale);
+                ui.add_space(12.0);
+                lucid_nav_group(app, ui, &palette, locale);
+            } else {
+                if nav_button(
+                    ui,
+                    &palette,
+                    Icon::ChevronLeft,
+                    app.can_go_back(),
+                    &gettext(locale, "Back"),
+                    true,
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::Back);
+                }
+                if nav_button(
+                    ui,
+                    &palette,
+                    Icon::ChevronRight,
+                    app.can_go_forward(),
+                    &gettext(locale, "Forward"),
+                    true,
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::Forward);
+                }
+                ui.add_space(8.0);
             }
-            if nav_button(
-                ui,
-                &palette,
-                Icon::ChevronRight,
-                app.can_go_forward(),
-                &gettext(locale, "Forward"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::Forward);
-            }
-            if super::lucid::enabled(app)
-                && app.settings.sidebar_visible
-                && nav_button(ui, &palette, Icon::House, true, &gettext(locale, "Home")).clicked()
-            {
-                app.actions.push(Action::Open(Page::Home));
-            }
-            ui.add_space(8.0);
 
             // The badges sit at the right end but grow with their text, so
             // measure them here, before the search field takes its share.
@@ -359,7 +506,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let lead = width - ui.available_width() + window_controls.topbar_width;
             ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
             let fit = topbar_fit(search_room, controls, badges(true), badges(false));
-            let lucid = super::lucid::enabled(app);
             // Reserve the right-hand controls and the device badge before
             // growing the Lucid pill. It takes all that is left rather than
             // running underneath them.
@@ -371,16 +517,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 fit.search
             };
+            let home_with_search = lucid && app.settings.sidebar_visible;
+            // The Lucid home button is 50 points square with 8 points after it.
+            let group_width = search_width + if home_with_search { 58.0 } else { 0.0 };
             if lucid {
-                // Spotify centres the one search pill in its full-width bar.
-                // When the right-hand controls leave no room for that, it
-                // sits after the navigation instead of covering them.
+                // Spotify centres the home button and search pill together in
+                // its full-width bar. When the right-hand controls leave no
+                // room for that, they sit after the navigation instead.
                 let cursor = ui.cursor().min.x;
-                let target = ((width - search_width) / 2.0)
-                    .min(right_room - search_width)
+                let target = ((width - group_width) / 2.0)
+                    .min(right_room - group_width)
                     .max(cursor);
                 if target > cursor {
                     ui.add_space(target - cursor);
+                }
+                if home_with_search
+                    && lucid_home_button(ui, &palette, &gettext(locale, "Home")).clicked()
+                {
+                    app.actions.push(Action::Open(Page::Home));
                 }
             }
             let id = egui::Id::new("global-search");
@@ -407,15 +561,33 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let selected = egui::TextEdit::load_state(ui.ctx(), id)
                 .and_then(|state| state.cursor.char_range())
                 .is_some_and(|range| !range.is_empty());
-            let response = super::widgets::search_field(
-                ui,
-                &palette,
-                app.locale,
-                id,
-                &mut app.search.query,
-                &gettext(locale, "What do you want to play?"),
-                search_width,
-            );
+            let response = if lucid {
+                // Spotify's search pill is a dark neutral glass over the
+                // header, not the cover-tinted panel surface.
+                let mut search_palette = palette;
+                search_palette.surface = palette.surface.gamma_multiply(0.7);
+                search_palette.surface_hover = palette.surface_hover;
+                super::widgets::search_field_sized(
+                    ui,
+                    &search_palette,
+                    app.locale,
+                    id,
+                    &mut app.search.query,
+                    &gettext(locale, "What do you want to play?"),
+                    search_width,
+                    super::lucid::SEARCH_HEIGHT,
+                )
+            } else {
+                super::widgets::search_field(
+                    ui,
+                    &palette,
+                    app.locale,
+                    id,
+                    &mut app.search.query,
+                    &gettext(locale, "What do you want to play?"),
+                    search_width,
+                )
+            };
             // Clear empties the field and hands it focus in the same frame.
             // Neither should leave the page: only typing a query does.
             let cleared = app.search.query.is_empty() && !before.is_empty();
@@ -466,39 +638,85 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &account_label)
                 });
                 if ui.is_rect_visible(rect) {
-                    let fill = if response.hovered() || response.has_focus() {
-                        palette.surface_hover
+                    if lucid {
+                        // Lucid's account button is a rounded square as tall
+                        // as the other controls in the bar.
+                        let tile = rect.expand(7.0);
+                        let fill = if response.hovered() || response.has_focus() {
+                            palette.surface_hover
+                        } else {
+                            egui::Color32::from_black_alpha(80)
+                        };
+                        ui.painter().rect_filled(tile, 12.0, fill);
+                        ui.painter().rect_stroke(
+                            tile,
+                            12.0,
+                            egui::Stroke::new(1.0, palette.outline),
+                            egui::StrokeKind::Inside,
+                        );
+                        let inner = tile.shrink(1.5);
+                        match avatar.as_deref() {
+                            Some(url) => super::widgets::paint_cover(
+                                ui,
+                                &palette,
+                                Some(url),
+                                inner,
+                                10.0,
+                                Icon::User,
+                                Some(app.backend.art()),
+                            ),
+                            None => {
+                                ui.painter().rect_filled(inner, 10.0, palette.accent);
+                                let initial = name
+                                    .chars()
+                                    .next()
+                                    .unwrap_or('?')
+                                    .to_uppercase()
+                                    .to_string();
+                                ui.painter().text(
+                                    inner.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    initial,
+                                    theme::bold(18.0),
+                                    palette.on_accent,
+                                );
+                            }
+                        }
                     } else {
-                        palette.surface
-                    };
-                    ui.painter().circle_filled(rect.center(), 18.0, fill);
-                    let inner = egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0));
-                    match avatar.as_deref() {
-                        Some(url) => super::widgets::paint_cover(
-                            ui,
-                            &palette,
-                            Some(url),
-                            inner,
-                            14.0,
-                            Icon::User,
-                            Some(app.backend.art()),
-                        ),
-                        None => {
-                            let initial = name
-                                .chars()
-                                .next()
-                                .unwrap_or('?')
-                                .to_uppercase()
-                                .to_string();
-                            ui.painter()
-                                .circle_filled(inner.center(), 14.0, palette.accent);
-                            ui.painter().text(
-                                inner.center(),
-                                egui::Align2::CENTER_CENTER,
-                                initial,
-                                theme::bold(13.0),
-                                palette.on_accent,
-                            );
+                        let fill = if response.hovered() || response.has_focus() {
+                            palette.surface_hover
+                        } else {
+                            palette.surface
+                        };
+                        ui.painter().circle_filled(rect.center(), 18.0, fill);
+                        let inner = egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+                        match avatar.as_deref() {
+                            Some(url) => super::widgets::paint_cover(
+                                ui,
+                                &palette,
+                                Some(url),
+                                inner,
+                                14.0,
+                                Icon::User,
+                                Some(app.backend.art()),
+                            ),
+                            None => {
+                                let initial = name
+                                    .chars()
+                                    .next()
+                                    .unwrap_or('?')
+                                    .to_uppercase()
+                                    .to_string();
+                                ui.painter()
+                                    .circle_filled(inner.center(), 14.0, palette.accent);
+                                ui.painter().text(
+                                    inner.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    initial,
+                                    theme::bold(13.0),
+                                    palette.on_accent,
+                                );
+                            }
                         }
                     }
                 }

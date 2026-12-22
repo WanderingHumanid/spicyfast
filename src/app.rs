@@ -2235,6 +2235,74 @@ impl App {
         }
     }
 
+    /// The name of the playlist, album, artist or show the current song is
+    /// playing from, for the Now Playing column's header as Spotify titles it.
+    pub fn playing_context_title(&self) -> Option<String> {
+        let context = self.displayed_context_uri()?;
+        if context.ends_with(":collection") {
+            return Some(gettext(self.locale, "Liked Songs").into_owned());
+        }
+        if context.starts_with("spotify:station:") {
+            return Some(
+                self.station_name(&context)
+                    .unwrap_or_else(|| gettext(self.locale, "Radio").into_owned()),
+            );
+        }
+        let id = util::uri_id(&context)?;
+        if context.starts_with("spotify:playlist:") {
+            self.known_playlist(id)
+                .map(|playlist| playlist.name.clone())
+                .or_else(|| {
+                    self.playlist_pages
+                        .get(id)
+                        .and_then(|page| page.playlist.get())
+                        .map(|playlist| playlist.name.clone())
+                })
+        } else if context.starts_with("spotify:album:") {
+            self.known_album(id)
+                .map(|album| album.name.clone())
+                .or_else(|| {
+                    self.album_pages
+                        .get(id)
+                        .and_then(|page| page.album.get())
+                        .map(|album| album.name.clone())
+                })
+                .or_else(|| {
+                    self.now_playing()
+                        .filter(|now| now.album_id.as_deref() == Some(id))
+                        .map(|now| now.album_name)
+                })
+        } else if context.starts_with("spotify:artist:") {
+            self.known_artist(id)
+                .map(|artist| artist.name.clone())
+                .or_else(|| {
+                    self.artist_pages
+                        .get(id)
+                        .and_then(|page| page.artist.get())
+                        .map(|artist| artist.name.clone())
+                })
+                .or_else(|| {
+                    self.now_playing().and_then(|now| {
+                        now.artists
+                            .into_iter()
+                            .find(|artist| artist.id.as_deref() == Some(id))
+                            .map(|artist| artist.name)
+                    })
+                })
+        } else if context.starts_with("spotify:show:") {
+            self.known_show(id)
+                .map(|show| show.name.clone())
+                .or_else(|| {
+                    self.show_pages
+                        .get(id)
+                        .and_then(|page| page.show.get())
+                        .map(|show| show.name.clone())
+                })
+        } else {
+            None
+        }
+    }
+
     /// Context shown as playing, including pending local play requests.
     pub fn playing_context_uri(&self) -> Option<String> {
         let remote = self
@@ -2259,6 +2327,20 @@ impl App {
             }
         }
         remote
+    }
+
+    /// The context to name the current song by: the live one, or for a
+    /// paused song restored from the last session (which has no live
+    /// playback state) the one saved beside it. Display only: play
+    /// decisions still see no context here, so a page's Play button starts
+    /// at its first row rather than resuming the remembered song.
+    fn displayed_context_uri(&self) -> Option<String> {
+        self.playing_context_uri().or_else(|| {
+            let now = self.now_playing()?;
+            (!now.playing && self.resume_track.as_deref() == Some(now.uri.as_str()))
+                .then(|| self.resume_context.clone())
+                .flatten()
+        })
     }
 
     /// Whether the last poll names another song than this computer plays. It
@@ -4422,6 +4504,27 @@ impl App {
         }
     }
 
+    /// Loads the playlist, album, artist or show the current song plays from
+    /// when its name is not cached yet, so the Now Playing header can title
+    /// itself as Spotify does instead of falling back to "Now playing".
+    fn ensure_playing_context_loaded(&mut self) {
+        if !self.is_connected() || self.offline {
+            return;
+        }
+        let Some(context) = self.displayed_context_uri() else {
+            return;
+        };
+        if context.ends_with(":collection") || context.starts_with("spotify:station:") {
+            return;
+        }
+        if self.playing_context_title().is_some() {
+            return;
+        }
+        if let Some(page) = Page::decode(&Self::context_page(&context)) {
+            self.ensure_loaded(page);
+        }
+    }
+
     /// Where the playing songs come from, for the queue's header: the
     /// playlist, album, artist, or podcast with its page, Liked Songs, or
     /// a song radio as plain text because a station has no page. A context
@@ -5016,6 +5119,9 @@ impl App {
         if self.is_connected() && !self.offline {
             self.request_resume_track();
             self.ensure_resume_context_loaded();
+            if self.show_now_playing_panel || self.show_queue_panel {
+                self.ensure_playing_context_loaded();
+            }
         }
 
         // The spinner appears once background work outlasts the quiet
@@ -10759,6 +10865,9 @@ impl App {
         self.pending_link = None;
         self.linked_song = None;
         self.prerelease_request = None;
+        // Lyrics covers the current page. Selecting even that same page
+        // (especially Home) must dismiss the overlay before the early return.
+        self.spicy_lyrics = false;
         self.touch_page(&page);
         if *self.page() == page {
             self.ensure_loaded(page.clone());
@@ -13394,6 +13503,14 @@ impl App {
                 self.keep_skin = true;
                 self.actions.push(Action::ToggleWinampWindow);
             }
+            // Spicy Lyrics returns to its page view beside the Now Playing
+            // column, unless the queue column was opened while full screen.
+            if self.spicy_lyrics {
+                self.show_lyrics_panel = false;
+                if !self.show_queue_panel {
+                    self.show_now_playing_panel = true;
+                }
+            }
         }
     }
 
@@ -14345,7 +14462,6 @@ impl App {
                 if self.show_queue_panel {
                     self.show_lyrics_panel = false;
                     self.show_friends_panel = false;
-                    self.spicy_lyrics = false;
                     self.show_now_playing_panel = false;
                     self.refresh_queue(true);
                 }
@@ -14356,16 +14472,14 @@ impl App {
                 if self.show_lyrics_panel {
                     self.show_queue_panel = false;
                     self.show_friends_panel = false;
-                    self.spicy_lyrics = false;
                     self.show_now_playing_panel = false;
                     self.lyrics_following = true;
                     self.request_lyrics();
                 }
             }
             Action::ToggleSpicyLyrics => {
-                // A build without the view draws no button for it, and a
-                // settings file that still asked for it leaves no column
-                // behind.
+                // Spicy Lyrics takes the page's place, as its page view does
+                // in Spotify, with the Now Playing column beside it.
                 if crate::spicy::AVAILABLE {
                     self.leave_lyrics_fullscreen(ctx);
                     self.spicy_lyrics = !self.spicy_lyrics;
@@ -14373,10 +14487,11 @@ impl App {
                         self.show_queue_panel = false;
                         self.show_lyrics_panel = false;
                         self.show_friends_panel = false;
-                        self.show_now_playing_panel = false;
+                        self.show_now_playing_panel = true;
                         self.lyrics_following = true;
                         self.lyrics_line_shown = None;
                         self.request_lyrics();
+                        self.ensure_now_playing_artist();
                     }
                 }
             }
@@ -14385,7 +14500,6 @@ impl App {
                 if self.show_friends_panel {
                     self.show_queue_panel = false;
                     self.show_lyrics_panel = false;
-                    self.spicy_lyrics = false;
                     self.show_now_playing_panel = false;
                     self.refresh_friends();
                 }
@@ -14396,7 +14510,6 @@ impl App {
                     self.show_queue_panel = false;
                     self.show_lyrics_panel = false;
                     self.show_friends_panel = false;
-                    self.spicy_lyrics = false;
                     self.request_lyrics();
                     self.ensure_now_playing_artist();
                 }
@@ -14434,6 +14547,7 @@ impl App {
                     // full screen view does not also open the stock panel.
                     if self.spicy_lyrics {
                         self.show_lyrics_panel = false;
+                        self.show_now_playing_panel = false;
                     } else if !self.show_queue_panel {
                         self.show_lyrics_panel = true;
                     }
@@ -18562,33 +18676,45 @@ mod tests {
         );
     }
 
-    /// Spicy Lyrics opens a right column first; only its expand action goes
-    /// full screen, and leaving full screen returns to the column.
+    /// Spicy Lyrics opens its page view with the Now Playing column beside
+    /// it; only its expand action goes full screen, and leaving full screen
+    /// returns to the page view.
     #[cfg(feature = "spicy-lyrics")]
     #[test]
-    fn spicy_lyrics_opens_a_column_before_it_goes_fullscreen() {
+    fn spicy_lyrics_opens_a_page_before_it_goes_fullscreen() {
         let mut app = headless_app();
         let ctx = egui::Context::default();
         app.show_lyrics_panel = true;
         app.apply(Action::ToggleSpicyLyrics, &ctx);
         assert!(app.spicy_lyrics);
-        assert!(!app.show_lyrics_panel, "the stock panel yields the column");
+        assert!(!app.show_lyrics_panel, "the stock panel yields the page");
+        assert!(
+            app.show_now_playing_panel,
+            "Now Playing sits beside the page"
+        );
         assert!(
             app.lyrics_fullscreen.is_none(),
-            "opening the column is not full screen"
+            "opening the page is not full screen"
         );
         app.apply(Action::SetLyricsFullscreen(true), &ctx);
         assert!(app.lyrics_fullscreen.is_some());
         assert!(app.spicy_lyrics, "the same view takes the whole window");
+        assert!(!app.show_now_playing_panel);
         app.apply(Action::SetLyricsFullscreen(false), &ctx);
         assert!(app.lyrics_fullscreen.is_none());
+        assert!(app.spicy_lyrics, "closing full screen returns to the page");
         assert!(
-            app.spicy_lyrics,
-            "closing full screen returns to the column"
+            app.show_now_playing_panel,
+            "and the Now Playing column comes back"
         );
         app.apply(Action::ToggleQueuePanel, &ctx);
         assert!(app.show_queue_panel);
-        assert!(!app.spicy_lyrics, "the queue takes the right column");
+        assert!(app.spicy_lyrics, "the queue swaps the column, not the page");
+        let current = app.page().clone();
+        let history = app.history.len();
+        app.apply(Action::Open(current), &ctx);
+        assert!(!app.spicy_lyrics);
+        assert_eq!(history, app.history.len());
     }
 
     /// A build without the view draws no button for it and refuses the
@@ -28624,6 +28750,49 @@ mod tests {
         assert_eq!(app.queue_playlist_name(), "Wish You Were Here Radio");
         app.assumed_context = None;
         assert!(app.queue_playlist_name().starts_with("Queue "));
+    }
+
+    /// A paused song restored from the session still knows the playlist it
+    /// plays from, and an opened playlist page can title the column too.
+    #[test]
+    fn paused_playback_keeps_its_playing_context_title() {
+        let mut app = headless_app();
+        app.resume_track = Some("spotify:track:xyz".into());
+        app.resume_context = Some("spotify:playlist:pl9".into());
+        app.track_cache.insert(
+            "xyz".into(),
+            crate::api::models::Track {
+                id: Some("xyz".into()),
+                uri: "spotify:track:xyz".into(),
+                name: "Beanie".into(),
+                ..Default::default()
+            },
+        );
+        app.library.playlists = Loadable::Loaded(vec![crate::api::models::Playlist {
+            id: "pl9".into(),
+            uri: "spotify:playlist:pl9".into(),
+            name: "Indie Mix".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(
+            app.playing_context_uri(),
+            None,
+            "a paused resume is not a live context; Play on its page starts at the first row"
+        );
+        assert_eq!(app.playing_context_title().as_deref(), Some("Indie Mix"));
+        app.library.playlists = Loadable::Loaded(Vec::new());
+        app.playlist_pages.insert(
+            "pl9".into(),
+            crate::model::PlaylistPage {
+                playlist: Loadable::Loaded(crate::api::models::Playlist {
+                    id: "pl9".into(),
+                    name: "Indie Mix".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.playing_context_title().as_deref(), Some("Indie Mix"));
     }
 
     #[test]

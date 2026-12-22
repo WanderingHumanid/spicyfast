@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::api::models::{Album, Episode, PlayableItem, Playlist, Show, pick_image};
 use crate::app::App;
@@ -39,25 +39,171 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         return;
     }
-    ui.add_space(6.0);
-    let greeting = crate::util::greeting(app.locale);
-    theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
-    ui.add_space(12.0);
+    let lucid = super::lucid::enabled(app);
+    if lucid {
+        // Spotify's Home shelves are a fluid grid: each column takes an equal
+        // share of the row, so the right panel never cuts a card in half.
+        let width = lucid_home_card_width(ui.available_width());
+        if width > 0.0 {
+            widgets::set_card_width(ui, width);
+        }
+    }
+    let filter_id = egui::Id::unique("home-filter");
+    let mut filter = if lucid {
+        ui.data(|data| data.get_temp::<HomeFilter>(filter_id))
+            .unwrap_or_default()
+    } else {
+        HomeFilter::All
+    };
+    ui.add_space(2.0);
+    if lucid {
+        // Spotify's Home opens with its filter chips over the quick-access
+        // grid, with no greeting line.
+        filter_chips(app, ui, &mut filter);
+        ui.data_mut(|data| data.insert_temp(filter_id, filter));
+        ui.add_space(10.0);
+    } else {
+        let greeting = crate::util::greeting(app.locale);
+        theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
+        ui.add_space(12.0);
+    }
     quick_access(app, ui);
     ui.add_space(16.0);
 
-    if app.settings.home.made_for_you.visible {
-        made_for_you(app, ui);
-        top_mixes(app, ui);
+    if matches!(filter, HomeFilter::All | HomeFilter::Music) {
+        if app.settings.home.made_for_you.visible {
+            let featured = if lucid
+                && ui.available_width() >= 930.0
+                && app.home.made_for_you.get().is_some_and(|p| !p.is_empty())
+            {
+                app.home
+                    .new_releases
+                    .get()
+                    .and_then(|albums| albums.first())
+                    .cloned()
+            } else {
+                None
+            };
+            if let Some(album) = featured {
+                ui.columns(2, |columns| {
+                    featured_release(app, &mut columns[0], &album);
+                    made_for_you(app, &mut columns[1]);
+                });
+                ui.add_space(16.0);
+            } else {
+                made_for_you(app, ui);
+            }
+            if !lucid {
+                top_mixes(app, ui);
+            }
+        }
+        if lucid {
+            recently_played(app, ui);
+            if app.settings.home.made_for_you.visible {
+                top_mixes(app, ui);
+            }
+            new_releases(app, ui);
+        } else {
+            new_releases(app, ui);
+            recently_played(app, ui);
+        }
+        if matches!(filter, HomeFilter::All) {
+            podcasts(app, ui);
+        }
+        top_artists(app, ui);
+        top_tracks(app, ui);
+        if app.settings.home.recommendations.visible {
+            recommendations(app, ui);
+        }
+    } else if filter == HomeFilter::Podcasts {
+        podcasts(app, ui);
+    } else if filter == HomeFilter::Audiobooks {
+        theme::subtle(
+            ui,
+            &palette,
+            &gettext(app.locale, "Audiobooks you save will show up here."),
+        );
     }
-    new_releases(app, ui);
-    recently_played(app, ui);
-    podcasts(app, ui);
-    top_artists(app, ui);
-    top_tracks(app, ui);
-    if app.settings.home.recommendations.visible {
-        recommendations(app, ui);
+    if lucid {
+        widgets::clear_card_width(ui);
     }
+}
+
+const HOME_CARD_WIDTH: f32 = 192.0;
+
+/// How wide each Home card draws on Lucid: as many whole columns as fit the
+/// current row, each taking an equal share of the width, so a fifth card
+/// never peeks out beside the right panel. Other themes keep the fixed card
+/// width.
+fn lucid_home_card_width(available: f32) -> f32 {
+    if available <= 0.0 {
+        return 0.0;
+    }
+    let gap = widgets::CARD_GAP / 2.0;
+    let columns = ((available + gap) / (HOME_CARD_WIDTH + gap))
+        .floor()
+        .clamp(1.0, 8.0);
+    (available - gap * (columns - 1.0)) / columns
+}
+
+/// The All, Music, Podcasts and Audiobooks chips Spotify's Home puts above
+/// its quick-access grid. The active chip is light with dark words, the
+/// others are a quiet translucent dark.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum HomeFilter {
+    #[default]
+    All,
+    Music,
+    Podcasts,
+    Audiobooks,
+}
+
+fn filter_chips(app: &mut App, ui: &mut egui::Ui, filter: &mut HomeFilter) {
+    let palette = app.palette;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (value, label) in [
+            (HomeFilter::All, gettext(app.locale, "All")),
+            (HomeFilter::Music, gettext(app.locale, "Music")),
+            (HomeFilter::Podcasts, gettext(app.locale, "Podcasts")),
+            (HomeFilter::Audiobooks, gettext(app.locale, "Audiobooks")),
+        ] {
+            let active = *filter == value;
+            let font = theme::medium(14.0);
+            let color = if active { palette.window } else { palette.text };
+            let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+            let width = galley.size().x + 24.0;
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, &label)
+            });
+            let hovered = response.hovered() || response.has_focus();
+            let fill = if active {
+                if hovered {
+                    Color32::WHITE
+                } else {
+                    palette.accent
+                }
+            } else {
+                palette
+                    .text
+                    .gamma_multiply(if hovered { 0.20 } else { 0.12 })
+            };
+            ui.painter().rect_filled(rect, 10.0, fill);
+            ui.painter().galley(
+                pos2(
+                    rect.center().x - galley.size().x / 2.0,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                color,
+            );
+            theme::focus_ring(ui, &response);
+            if response.clicked() {
+                *filter = value;
+            }
+        }
+    });
 }
 
 struct Tile {
@@ -83,15 +229,18 @@ fn outlined_card(
     cover: widgets::CardCover,
 ) -> widgets::CardResponse {
     let circular = cover.circular;
+    let lucid = super::lucid::enabled(app);
     let card = widgets::card(ui, app, image, title, subtitle, cover);
     let rect = card.cover_rect;
-    let radius = if circular { rect.width() / 2.0 } else { 6.0 };
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(radius.round() as u8),
-        egui::Stroke::new(1.0, app.palette.text.gamma_multiply(0.10)),
-        egui::StrokeKind::Inside,
-    );
+    if !lucid {
+        let radius = if circular { rect.width() / 2.0 } else { 6.0 };
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(radius.round() as u8),
+            egui::Stroke::new(1.0, app.palette.text.gamma_multiply(0.10)),
+            egui::StrokeKind::Inside,
+        );
+    }
     card
 }
 
@@ -209,18 +358,42 @@ fn quick_access_tiles(app: &App) -> Vec<Tile> {
             tiles.push(tile);
         }
     }
+    if super::lucid::enabled(app) && app.settings.home.made_for_you.visible {
+        for playlist in [app.home.top_mixes.get(), app.home.made_for_you.get()]
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if tiles.len() == TILES {
+                break;
+            }
+            if seen.insert(Page::Playlist(playlist.id.clone())) {
+                tiles.push(playlist_tile(playlist));
+            }
+        }
+    }
     tiles
 }
 
 fn quick_access(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    let lucid = super::lucid::enabled(app);
     let tiles = quick_access_tiles(app);
+    let tile_height = if lucid { 48.0 } else { TILE_HEIGHT };
     let available = ui.available_width();
-    let columns = ((available / 300.0).floor() as usize).clamp(2, 4);
-    let gap = 10.0;
+    // Lucid's Home lays out four quick-access tiles a row, as Spotify does.
+    let columns = if lucid && available >= 840.0 {
+        4
+    } else {
+        ((available / 300.0).floor() as usize).clamp(2, 4)
+    };
+    let gap = if lucid { 8.0 } else { 10.0 };
     let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
     let rows = tiles.len().div_ceil(columns);
     for row in 0..rows {
+        if lucid && row > 0 {
+            ui.add_space(2.0);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for column in 0..columns {
@@ -237,22 +410,37 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                     break;
                 };
                 let (rect, response) =
-                    ui.allocate_exact_size(vec2(tile_width, TILE_HEIGHT), Sense::click());
+                    ui.allocate_exact_size(vec2(tile_width, tile_height), Sense::click());
                 if ui.is_rect_visible(rect) {
                     let hovered = ui.rect_contains_pointer(rect);
-                    let fill = if hovered {
-                        palette.surface_hover
+                    let (fill, radius) = if lucid {
+                        (
+                            palette
+                                .text
+                                .gamma_multiply(if hovered { 0.22 } else { 0.12 }),
+                            4.0,
+                        )
                     } else {
-                        palette.surface
+                        (
+                            if hovered {
+                                palette.surface_hover
+                            } else {
+                                palette.surface
+                            },
+                            6.0,
+                        )
                     };
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-                    ui.painter().rect_stroke(
-                        rect,
-                        CornerRadius::same(6),
-                        egui::Stroke::new(1.0, palette.text.gamma_multiply(0.10)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT));
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(radius as u8), fill);
+                    if !lucid {
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(6),
+                            egui::Stroke::new(1.0, palette.text.gamma_multiply(0.10)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let cover = Rect::from_min_size(rect.min, Vec2::splat(tile_height));
                     if *liked {
                         super::sidebar::liked_cover(ui, cover, 6.0);
                     } else {
@@ -266,12 +454,40 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                             Some(app.backend.art()),
                         );
                     }
-                    let play_room = if hovered && uri.is_some() { 52.0 } else { 12.0 };
+                    let playing = lucid
+                        && !hovered
+                        && app.believed_playing()
+                        && uri.is_some()
+                        && app.playing_context_uri().as_deref() == uri.as_deref();
+                    if playing {
+                        let badge = Rect::from_center_size(
+                            pos2(rect.right() - 24.0, rect.center().y),
+                            Vec2::splat(16.0),
+                        );
+                        theme::paint_icon(
+                            ui,
+                            Icon::AudioLines,
+                            badge,
+                            16.0,
+                            Color32::from_rgb(30, 215, 96),
+                        );
+                    }
+                    let play_room = if hovered && uri.is_some() {
+                        52.0
+                    } else if playing {
+                        38.0
+                    } else {
+                        12.0
+                    };
                     let text_rect = Rect::from_min_max(
-                        pos2(cover.right() + 12.0, rect.top()),
+                        pos2(cover.right() + if lucid { 8.0 } else { 12.0 }, rect.top()),
                         pos2(rect.right() - play_room, rect.bottom()),
                     );
-                    let font = theme::bold(18.0);
+                    let font = if lucid {
+                        theme::bold(15.0)
+                    } else {
+                        theme::bold(18.0)
+                    };
                     let galley =
                         widgets::ellipsized(ui, name, font, palette.text, text_rect.width(), 1);
                     let text_x = if crate::bidi::is_rtl(name) {
@@ -356,6 +572,121 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// A release from the existing Home feed, beside the personal mixes.
+fn featured_release(app: &mut App, ui: &mut egui::Ui, album: &Album) {
+    let palette = app.palette;
+    let artists = crate::api::models::join_names(album.artists.iter().map(|a| a.name.as_str()));
+    let width = ui.available_width();
+    let side = (width * 0.44).min(232.0);
+    let art = pick_image(&album.images, app.art_px(side));
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+        let artist = album
+            .artists
+            .first()
+            .and_then(|a| a.id.as_deref())
+            .and_then(|id| app.known_artist(id));
+        let portrait = artist.and_then(|a| pick_image(&a.images, app.art_px(48.0)));
+        widgets::paint_cover(
+            ui,
+            &palette,
+            portrait.or(art),
+            rect,
+            24.0,
+            Icon::Music,
+            Some(app.backend.art()),
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if theme::link(
+                ui,
+                gettext(app.locale, "New releases"),
+                theme::medium(13.0),
+                palette.secondary,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::Open(Page::NewReleases));
+            }
+            theme::text(
+                ui,
+                album
+                    .artists
+                    .first()
+                    .map_or(album.name.as_str(), |a| a.name.as_str()),
+                theme::bold(18.0),
+                palette.text,
+            );
+        });
+    });
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+        widgets::paint_cover(
+            ui,
+            &palette,
+            art,
+            rect,
+            8.0,
+            Icon::Music,
+            Some(app.backend.art()),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &album.name)
+        });
+        theme::focus_ring(ui, &response);
+        if response.clicked() {
+            app.actions
+                .push(Action::Open(Page::Album(album.id.clone())));
+        }
+        ui.vertical(|ui| {
+            ui.set_width((width - side - 16.0).max(1.0));
+            ui.add_space(side * 0.19);
+            let label = format!("{} • {artists}", album.kind_label(app.locale));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(label)
+                        .font(theme::medium(14.0))
+                        .color(palette.secondary),
+                )
+                .truncate(),
+            );
+            if theme::link(ui, &album.name, theme::bold(18.0), palette.text).clicked() {
+                app.actions
+                    .push(Action::Open(Page::Album(album.id.clone())));
+            }
+            let current = app.playing_context_uri().as_deref() == Some(album.uri.as_str());
+            let playing = current && app.believed_playing();
+            if theme::circle_button(
+                ui,
+                if playing {
+                    Icon::PauseFilled
+                } else {
+                    Icon::PlayFilled
+                },
+                32.0,
+                palette.accent,
+                palette.accent_hover,
+                palette.on_accent,
+                &gettext(app.locale, if playing { "Pause" } else { "Play" }),
+            )
+            .clicked()
+            {
+                app.actions.push(if current {
+                    Action::TogglePlay
+                } else {
+                    Action::PlayContext {
+                        uri: album.uri.clone(),
+                        offset_uri: None,
+                        offset_index: None,
+                    }
+                });
+            }
+        });
+    });
+}
+
 /// Renders session Home cards or approximate fallback cards in the same shelf.
 fn made_for_you(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
@@ -367,22 +698,34 @@ fn made_for_you(app: &mut App, ui: &mut egui::Ui) {
     if playlists.is_empty() && !loading && failure.is_none() {
         return;
     }
-    widgets::shelf(
-        ui,
-        &palette,
-        "made-for-you",
-        &gettext(app.locale, "Made for you"),
-        |ui| {
-            if playlists.is_empty() && loading {
-                widgets::skeleton_cards(ui, &palette, app.locale, 7, false);
-            } else if playlists.is_empty()
-                && let Some(message) = &failure
-            {
-                widgets::error_row(ui, app, message, Some(Page::Home));
-            }
-            playlist_cards(app, ui, "home-made_for_you-menu", &playlists);
-        },
-    );
+    let name = app
+        .user
+        .as_ref()
+        .filter(|_| super::lucid::enabled(app))
+        .and_then(|user| user.name().split_whitespace().next().map(str::to_owned));
+    if let Some(name) = name {
+        let mut chars = name.chars();
+        let titled = chars
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+            .unwrap_or_default();
+        ui.add_space(6.0);
+        theme::text(ui, "Made For", theme::medium(13.0), palette.secondary);
+        theme::text(ui, titled, theme::bold(18.0), palette.text);
+    } else {
+        ui.add_space(8.0);
+        theme::section_title(ui, &palette, &gettext(app.locale, "Made for you"));
+    }
+    widgets::shelf_cards(ui, "made-for-you", |ui| {
+        if playlists.is_empty() && loading {
+            widgets::skeleton_cards(ui, &palette, app.locale, 7, false);
+        } else if playlists.is_empty()
+            && let Some(message) = &failure
+        {
+            widgets::error_row(ui, app, message, Some(Page::Home));
+        }
+        playlist_cards(app, ui, "home-made_for_you-menu", &playlists);
+    });
 }
 
 fn top_mixes(app: &mut App, ui: &mut egui::Ui) {
@@ -450,7 +793,7 @@ fn release_card(app: &mut App, ui: &mut egui::Ui, album: &Album) {
     };
     let context_here = app.playing_context_uri().as_deref() == Some(album.uri.as_str());
     let playing_here = context_here && app.believed_playing();
-    let card_art = app.art_px(widgets::CARD_ART);
+    let card_art = app.art_px(widgets::card_art_width(ui));
     let card = outlined_card(
         ui,
         app,
@@ -494,14 +837,20 @@ fn playlist_cards(app: &mut App, ui: &mut egui::Ui, menu: &str, playlists: &[Pla
             });
         let context_here = app.playing_context_uri().as_deref() == Some(playlist.uri.as_str());
         let playing_here = context_here && app.believed_playing();
-        let card_art = app.art_px(widgets::CARD_ART);
+        let card_art = app.art_px(widgets::card_art_width(ui));
+        let title_on_art = super::lucid::enabled(app)
+            && !playlist.images.is_empty()
+            && playlist.description.as_ref().is_some_and(|d| !d.is_empty());
         let card = outlined_card(
             ui,
             app,
             pick_image(&playlist.images, card_art),
             &playlist.name,
             &subtitle,
-            widgets::CardCover::square(playing_here),
+            widgets::CardCover {
+                title_on_art,
+                ..widgets::CardCover::square(playing_here)
+            },
         );
         if card.play {
             if context_here {
@@ -575,50 +924,43 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
     if tracks.is_empty() {
         return;
     }
-    widgets::shelf(
-        ui,
-        &palette,
-        "recent",
-        &gettext(app.locale, "Recently played"),
-        |ui| {
-            for entry in &tracks {
-                let track = &entry.track;
-                let card_art = app.art_px(widgets::CARD_ART);
-                let card = outlined_card(
-                    ui,
-                    app,
-                    track.image(card_art),
-                    &track.name,
-                    &track.artist_names(),
-                    widgets::CardCover::square(false),
-                );
-                if card.play {
-                    app.actions.push(Action::PlayUris {
-                        uris: vec![track.uri.clone()],
-                        index: 0,
-                    });
-                }
-                if card.clicked
-                    && let Some(album) = &track.album
-                    && !album.id.is_empty()
-                {
-                    app.actions
-                        .push(Action::Open(Page::Album(album.id.clone())));
-                }
-                fastframe_ui::Menu::new()
-                    .id(ui.make_persistent_id(("home-recently_played-menu", &track.uri)))
-                    .show_context(&card.response, |ui| {
-                        widgets::item_menu(
-                            ui,
-                            app,
-                            &PlayableItem::Track(track.clone()),
-                            None,
-                            None,
-                        );
-                    });
+    let recent_heading = if super::lucid::enabled(app) {
+        gettext(app.locale, "Recents")
+    } else {
+        gettext(app.locale, "Recently played")
+    };
+    widgets::shelf(ui, &palette, "recent", &recent_heading, |ui| {
+        for entry in &tracks {
+            let track = &entry.track;
+            let card_art = app.art_px(widgets::card_art_width(ui));
+            let card = outlined_card(
+                ui,
+                app,
+                track.image(card_art),
+                &track.name,
+                &track.artist_names(),
+                widgets::CardCover::square(false),
+            );
+            if card.play {
+                app.actions.push(Action::PlayUris {
+                    uris: vec![track.uri.clone()],
+                    index: 0,
+                });
             }
-        },
-    );
+            if card.clicked
+                && let Some(album) = &track.album
+                && !album.id.is_empty()
+            {
+                app.actions
+                    .push(Action::Open(Page::Album(album.id.clone())));
+            }
+            fastframe_ui::Menu::new()
+                .id(ui.make_persistent_id(("home-recently_played-menu", &track.uri)))
+                .show_context(&card.response, |ui| {
+                    widgets::item_menu(ui, app, &PlayableItem::Track(track.clone()), None, None);
+                });
+        }
+    });
 }
 
 /// Why an episode is on the podcast shelf.
@@ -733,7 +1075,7 @@ fn podcasts(app: &mut App, ui: &mut egui::Ui) {
                         gettext(app.locale, "New • {show}").replace("{show}", &show.name)
                     }
                 };
-                let card_art = app.art_px(widgets::CARD_ART);
+                let card_art = app.art_px(widgets::card_art_width(ui));
                 let card = outlined_card(
                     ui,
                     app,
@@ -808,7 +1150,7 @@ fn top_artists(app: &mut App, ui: &mut egui::Ui) {
                 let context_here =
                     app.playing_context_uri().as_deref() == Some(artist.uri.as_str());
                 let playing_here = context_here && app.believed_playing();
-                let card_art = app.art_px(widgets::CARD_ART);
+                let card_art = app.art_px(widgets::card_art_width(ui));
                 let card = outlined_card(
                     ui,
                     app,
@@ -1090,6 +1432,31 @@ mod tests {
             Some(480)
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Lucid Home shelves share the row between a whole number of columns:
+    /// the cards fill the width exactly and the next column starts outside
+    /// it, so the right panel never cuts a card in half.
+    #[test]
+    fn lucid_home_cards_fill_whole_columns() {
+        let gap = widgets::CARD_GAP / 2.0;
+        assert_eq!(lucid_home_card_width(1000.0), 196.8);
+        for available in [520.0, 760.0, 900.0, 1040.0, 1280.0, 1500.0] {
+            let width = lucid_home_card_width(available);
+            let columns = ((available + gap) / (HOME_CARD_WIDTH + gap))
+                .floor()
+                .clamp(1.0, 8.0);
+            assert!(width >= HOME_CARD_WIDTH, "{available}: {width}");
+            let filled = columns * width + (columns - 1.0) * gap;
+            assert!(
+                (filled - available).abs() < 0.01,
+                "{available}: {columns} columns fill {filled}"
+            );
+            assert!(
+                columns * (width + gap) > available,
+                "{available}: the next column is off-screen"
+            );
+        }
     }
 
     /// Home's tiles follow what was played, newest first: the playlist,

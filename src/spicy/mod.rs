@@ -4,10 +4,10 @@
 //! belong together: the view is what the timings are for, and the provider is
 //! what gives it character times. The view is compiled under the
 //! `spicy-lyrics` Cargo feature and reached through this module alone, so the
-//! app names `side_panel`, `fullscreen` and `now_playing`, and nothing else.
+//! app names `page`, `fullscreen` and `now_playing`, and nothing else.
 //!
 //! With the feature off, `unavailable` provides the same surface as no-ops, and
-//! `enabled` is always false, so no column, no full-screen view and no request
+//! `enabled` is always false, so no page, no full-screen view and no request
 //! to the catalogue is ever made. The Lyrics panel and line-level lyrics stay
 //! exactly as they are.
 //!
@@ -21,12 +21,12 @@ mod view;
 pub mod word_sync;
 
 #[cfg(feature = "spicy-lyrics")]
-pub use view::{fullscreen, now_playing, side_panel};
+pub use view::{fullscreen, now_playing, page};
 
 #[cfg(not(feature = "spicy-lyrics"))]
 mod unavailable;
 #[cfg(not(feature = "spicy-lyrics"))]
-pub use unavailable::{fullscreen, now_playing, side_panel};
+pub use unavailable::{fullscreen, now_playing, page};
 
 /// Whether this build carries the view. The settings screen offers Spicy
 /// Lyrics only when it is true.

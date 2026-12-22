@@ -15,12 +15,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{
-    Align, Color32, FontId, Frame, Layout, Margin, Pos2, Rect, Sense, UiBuilder, pos2, vec2,
-};
+use egui::{Align, Color32, FontId, Frame, Layout, Pos2, Rect, Sense, UiBuilder, pos2, vec2};
 
 use crate::app::App;
-use crate::i18n::{gettext, pgettext};
+use crate::i18n::gettext;
 use crate::lyrics::Lyrics;
 use crate::model::{Action, Loadable, Page};
 use crate::theme::{self, Icon};
@@ -249,173 +247,121 @@ const LINE_ALPHA_DAMPING: f32 = 0.86;
 const LINE_SCALE_HZ: f32 = 2.00;
 const LINE_SCALE_DAMPING: f32 = 0.85;
 
-const PANEL_ID: &str = "spicy-lyrics-panel";
-
-/// The lyrics beside the page, as Spicy Lyrics sits in the Spotify client's
-/// right column. The page stays where it was; full screen is a separate step.
-pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
+/// Spicy Lyrics' page view: it takes the main page's place, with the left
+/// rail, the Now Playing column and the player bar still around it, as
+/// Spotify's Spicy Lyrics page does. The blurred cover fills the page card
+/// and the words sit on the right of an inset column.
+pub fn page(app: &mut App, ui: &mut egui::Ui) {
     let palette = theme::Palette::dark();
-    let fit = crate::ui::yielding_panel(
-        ui.ctx(),
-        PANEL_ID,
-        theme::SIDE_PANEL_MIN_WIDTH..=640.0,
-        app.settings.lyrics_width,
-        ui.available_width() - crate::ui::topbar::least_width(ui.ctx()),
-    );
     let frame = if crate::lucid::enabled(app) {
-        crate::lucid::card(app, crate::lucid::RADIUS)
-            .inner_margin(Margin::symmetric(12, 12))
-            .outer_margin(Margin {
-                left: 8,
-                right: 8,
-                top: 8,
-                bottom: 8,
-            })
+        crate::lucid::page_frame(app)
     } else {
-        Frame::new()
-            .fill(palette.panel)
-            .inner_margin(Margin::symmetric(12, 12))
+        Frame::new().fill(palette.window)
     };
-    let panel = egui::Panel::right(PANEL_ID)
-        .resizable(true)
-        .default_size(app.settings.lyrics_width)
-        .size_range(fit.range.clone())
-        .show_separator_line(false)
-        .frame(frame);
-    let response = panel.show(ui, |ui| {
-        // Local to the column, so the page beside it keeps its own theme.
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         theme::apply_local(ui, &palette);
-        let window_controls = crate::ui::window_controls_reservation(
-            ui.ctx(),
-            app.show_queue_panel,
-            app.spicy_lyrics,
-            ui.available_width(),
-        );
-        ui.add_space(window_controls.lyrics_top);
-        panel_header(app, ui, &palette);
-        ui.add_space(6.0);
-        track_identity(app, ui, &palette);
-        ui.add_space(8.0);
-        let area = ui.available_rect_before_wrap();
-        contents(app, ui, area, 4.0, false);
-    });
-    let width = response.response.rect.width();
-    if (app.settings.lyrics_width - width).abs() > 1.0
-        && crate::ui::panel_width_chosen(ui.ctx(), PANEL_ID, &fit)
-    {
-        app.settings.lyrics_width = width;
-        app.actions.push(Action::SettingsChanged);
-    }
-}
-
-/// The track title and artist under the Spicy masthead, with the provider
-/// credit at the far right. Spicy keeps the identity block quiet so the words
-/// remain the loudest thing in the column.
-fn track_identity(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
-    let Some(now) = app.now_playing() else {
-        return;
-    };
-    let (title, artist) = (now.title.clone(), now.subtitle.clone());
-    let credit = match &app.lyrics {
-        Loadable::Loaded(Some(lyrics)) => lyrics
-            .attribution
-            .as_ref()
-            .map(|attribution| attribution.provider.clone()),
-        _ => None,
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            theme::text(ui, title, theme::semibold(13.0), Color32::WHITE);
-            theme::text(ui, artist, theme::regular(11.5), palette.secondary);
-        });
-        if let Some(provider) = credit {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                theme::text(
-                    ui,
-                    format!("{} {provider}", gettext(app.locale, "Lyrics by")),
-                    theme::medium(10.5),
-                    palette.dim,
-                );
-            });
+        let rect = ui.max_rect();
+        paint_backdrop(app, ui, rect, 15.0);
+        let inset = (rect.width() * 0.18)
+            .clamp(18.0, 240.0)
+            .min((rect.width() - 300.0).max(0.0) * 0.5);
+        let lyrics = rect.shrink2(vec2(inset, 8.0));
+        contents(app, ui, lyrics, 0.0, true);
+        if app.now_playing().is_some() {
+            page_toolbar(app, ui, rect);
         }
     });
 }
 
-fn panel_header(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
-    ui.horizontal(|ui| {
-        ui.add_space(4.0);
-        theme::icon(ui, Icon::Sparkles, 15.0, palette.accent);
-        ui.add_space(4.0);
-        theme::text(
-            ui,
-            gettext(app.locale, "Spicy Lyrics"),
-            theme::bold(18.0),
-            Color32::WHITE,
+/// The floating pill at the top of the Spicy Lyrics page: page view, now
+/// playing, full screen, settings and close, as Spotify's page toolbar has.
+fn page_toolbar(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
+    let visible = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)));
+    let opacity = ui
+        .ctx()
+        .animate_bool(egui::Id::unique("spicy-page-toolbar"), visible);
+    if opacity <= 0.0 {
+        return;
+    }
+    let width = rect.width().min(235.0);
+    let pill = Rect::from_center_size(pos2(rect.center().x, rect.top() + 48.0), vec2(width, 48.0));
+    let mut row = ui.new_child(UiBuilder::new().max_rect(pill));
+    row.set_opacity(opacity);
+    row.painter()
+        .rect_filled(pill, 24.0, Color32::from_black_alpha(115));
+    row.painter().rect_stroke(
+        pill,
+        24.0,
+        egui::Stroke::new(1.0, Color32::from_white_alpha(45)),
+        egui::StrokeKind::Inside,
+    );
+    let buttons = [
+        (
+            Icon::Expand,
+            gettext(app.locale, "Full screen lyrics"),
+            Action::SetLyricsFullscreen(true),
+        ),
+        (
+            Icon::PanelLeft,
+            gettext(app.locale, "Toggle Now Playing panel"),
+            Action::ToggleNowPlayingPanel,
+        ),
+        (
+            Icon::Mic,
+            gettext(app.locale, "Lyrics"),
+            Action::ToggleLyricsPanel,
+        ),
+        (
+            Icon::Settings,
+            gettext(app.locale, "Settings"),
+            Action::Open(Page::Settings),
+        ),
+        (
+            Icon::X,
+            gettext(app.locale, "Close"),
+            Action::ToggleSpicyLyrics,
+        ),
+    ];
+    let step = width / buttons.len() as f32;
+    for (index, (icon, label, action)) in buttons.into_iter().enumerate() {
+        let cell = Rect::from_center_size(
+            pos2(pill.left() + (index as f32 + 0.5) * step, pill.center().y),
+            vec2(step, 44.0),
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::icon_button(
-                ui,
-                Icon::X,
-                18.0,
-                palette.secondary,
-                palette.text,
-                &gettext(app.locale, "Close"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ToggleSpicyLyrics);
-            }
-            if theme::icon_button(
-                ui,
-                Icon::Expand,
-                18.0,
-                palette.secondary,
-                palette.text,
-                &gettext(app.locale, "Full screen lyrics"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::SetLyricsFullscreen(true));
-            }
-            if theme::icon_button(
-                ui,
-                Icon::Settings,
-                18.0,
-                palette.secondary,
-                palette.text,
-                &gettext(app.locale, "Settings"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::Open(Page::Settings));
-            }
-            let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
-            if loaded
-                && !app.lyrics_following
-                && theme::pill_button(
-                    ui,
-                    palette,
-                    &pgettext(app.locale, "lyrics", "Follow"),
-                    false,
-                )
-                .clicked()
-            {
-                app.actions.push(Action::FollowLyrics);
-            }
-        });
-    });
+        if theme::icon_button_in_cell(
+            &row,
+            egui::Id::unique(("spicy-page-button", index)),
+            cell,
+            icon,
+            17.0,
+            Color32::from_white_alpha(220),
+            Color32::WHITE,
+            false,
+            &label,
+        )
+        .clicked()
+        {
+            app.actions.push(action);
+        }
+    }
 }
 
 /// The whole window, entered only from the full screen button, F, or the
-/// player bar's expand button.
+/// player bar's expand button. As Spotify's full-screen Spicy Lyrics, the
+/// top bar, library, side columns and player bar are all absent: the cover
+/// and its progress sit on the left with the words on the right, and the
+/// controls appear over the cover while the pointer is near it.
 pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
     egui::CentralPanel::default()
         .frame(Frame::new().fill(Color32::BLACK))
         .show(ui, |ui| {
             let rect = ui.max_rect();
-            theme::apply_local(ui, &theme::Palette::dark());
+            // Spicy's overlay is white on the cover, not the theme's accent.
+            let overlay = theme::Palette {
+                accent: Color32::WHITE,
+                accent_hover: Color32::WHITE,
+                ..theme::Palette::dark()
+            };
             // MilkDrop behind the words when the existing opt-in asks for
             // it, exactly as behind the ordinary full-screen lyrics; the
             // cover backdrop (or black) is the fallback.
@@ -425,14 +371,15 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             let milkdrop_backdrop = false;
             if !milkdrop_backdrop {
                 if app.settings.spicy_fullscreen_backdrop {
-                    backdrop(app, ui, rect);
+                    paint_backdrop(app, ui, rect, 0.0);
                 } else {
                     ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
                 }
             }
+            theme::apply_local(ui, &overlay);
             // Clicking the empty backdrop is MilkDrop's switch, as it is
             // behind the ordinary full-screen lyrics. Everything drawn
-            // after this (header, lines) takes its own clicks first.
+            // after this (cover, words, controls) takes its own clicks first.
             #[cfg(feature = "milkdrop")]
             if ui
                 .interact(
@@ -444,104 +391,292 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.actions.push(Action::ToggleLyricsMilkdrop);
             }
-            header(app, ui, rect);
-            let top = rect.top() + theme::titlebar_inset(ui.ctx()) + 84.0;
-            let outer = Rect::from_min_max(
-                pos2(rect.left() + 48.0, top),
-                pos2(rect.right() - 48.0, rect.bottom() - 40.0),
-            );
-            if app.now_playing().is_none() || outer.width() < 820.0 {
-                contents(app, ui, outer, 0.0, true);
+            let Some(now) = app.now_playing() else {
+                contents(app, ui, rect.shrink2(vec2(48.0, 40.0)), 0.0, true);
+                return;
+            };
+            let width = rect.width();
+            let side = (width / 3.0).min(rect.height() * 0.60).max(180.0);
+            let left = rect.left() + (width / 12.0).max(24.0);
+            let top = (rect.top() + rect.height() / 9.0)
+                .max(rect.top() + 24.0 + theme::titlebar_inset(ui.ctx()));
+            let cover = Rect::from_min_size(pos2(left, top), vec2(side, side));
+            let gap = (width * 0.060).max(32.0);
+            let lyrics_left = cover.right() + gap;
+            let lyrics_right = rect.right() - (width * 0.055).max(24.0);
+            if lyrics_right - lyrics_left < 220.0 {
+                contents(app, ui, rect.shrink2(vec2(32.0, 32.0)), 0.0, true);
                 return;
             }
-            // Spicy's full page is a media column and a lyric column, not one
-            // centred sheet. The cover anchors the song; the words take the
-            // rest and keep their own left edge.
-            let gap = 96.0;
-            let side = (outer.height() - 96.0)
-                .min(outer.width() * 0.42)
-                .clamp(200.0, 450.0);
-            let lyrics_width = (outer.width() - side - gap).min(720.0);
-            let left = outer.center().x - (side + gap + lyrics_width) / 2.0;
-            let media = Rect::from_min_size(
-                pos2(left, outer.center().y - (side + 88.0) / 2.0),
-                vec2(side, side + 88.0),
-            );
-            media_panel(app, ui, media);
+            let wide = wide_art(ui);
+            if wide {
+                wide_panel(app, ui, &overlay, &now, rect, lyrics_left);
+            } else {
+                media_panel(app, ui, &overlay, &now, cover);
+            }
             let lyrics = Rect::from_min_max(
-                pos2(media.right() + gap, outer.top()),
-                pos2(media.right() + gap + lyrics_width, outer.bottom()),
+                pos2(lyrics_left, rect.top() + 8.0),
+                pos2(lyrics_right, rect.bottom() - 8.0),
             );
             contents(app, ui, lyrics, 0.0, true);
+            let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
+            let over_cover = pointer.is_some_and(|p| {
+                if wide {
+                    return p.x < lyrics_left;
+                }
+                p.x >= cover.left() - 36.0
+                    && p.x <= cover.right() + 36.0
+                    && p.y >= cover.top() - 24.0
+                    && p.y <= cover.bottom() + 24.0
+            });
+            let dragging_volume = ui
+                .ctx()
+                .is_being_dragged(egui::Id::unique("spicy-fullscreen-volume-slider"));
+            let opacity = ui.ctx().animate_bool(
+                egui::Id::unique("spicy-cover-controls"),
+                over_cover || dragging_volume,
+            );
+            if opacity > 0.0 {
+                let cover = if wide {
+                    Rect::from_min_max(
+                        rect.min + vec2(20.0, 0.0),
+                        pos2((lyrics_left - 20.0).min(rect.left() + 480.0), rect.bottom()),
+                    )
+                } else {
+                    cover
+                };
+                let mut controls = ui.new_child(UiBuilder::new().max_rect(cover));
+                controls.set_opacity(opacity);
+                overlay_controls(app, &mut controls, &overlay, &now, cover);
+                if wide {
+                    let slider = Rect::from_center_size(
+                        pos2(cover.right() - 40.0, cover.bottom() - 42.0),
+                        vec2(72.0, 20.0),
+                    );
+                    match widgets::thin_slider_at(
+                        &controls,
+                        &overlay,
+                        egui::Id::unique("spicy-fullscreen-volume-slider"),
+                        &gettext(app.locale, "Volume"),
+                        f32::from(now.volume_percent) / 100.0,
+                        slider,
+                        Some(0.05),
+                    ) {
+                        widgets::SliderEvent::Dragging(v) => app
+                            .actions
+                            .push(Action::PreviewVolume((100.0 * v).round() as u8)),
+                        widgets::SliderEvent::Committed(v) => app
+                            .actions
+                            .push(Action::SetVolume((100.0 * v).round() as u8)),
+                        widgets::SliderEvent::None => {}
+                    }
+                } else {
+                    volume_overlay(app, &mut controls, &overlay, cover);
+                }
+            }
         });
 }
 
-/// The cover, progress and song identity beside the full-screen words.
-fn media_panel(app: &mut App, ui: &mut egui::Ui, column: Rect) {
-    let Some(now) = app.now_playing() else {
-        return;
-    };
-    let side = column.width().min(column.height() - 88.0);
-    let cover = Rect::from_min_size(column.min, vec2(side, side));
+fn wide_art(ui: &egui::Ui) -> bool {
+    ui.data(|d| {
+        d.get_temp::<bool>(egui::Id::unique("spicy-wide-art"))
+            .unwrap_or(false)
+    })
+}
+
+/// The second layout fades one cached cover into the animated background.
+/// The two triangles in each strip interpolate both opacity and texture UV.
+fn wide_panel(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    now: &crate::app::NowPlaying,
+    rect: Rect,
+    lyrics_left: f32,
+) {
+    let art = Rect::from_min_max(
+        rect.min,
+        pos2(lyrics_left + rect.width() * 0.10, rect.bottom()),
+    );
+    if let Some(url) = now.art_url.as_deref().or(now.art_small.as_deref())
+        && let Some(texture) = widgets::cover_texture(ui, url, art, Some(app.backend.art()))
+    {
+        let uv = cover_uv(art.size(), texture.size);
+        let mut mesh = egui::Mesh::with_texture(texture.id);
+        for (x, alpha) in [(0.0, 215), (0.62, 210), (0.80, 105), (1.0, 0)] {
+            let i = mesh.vertices.len() as u32;
+            for y in [0.0, 1.0] {
+                let p = vec2(x, y);
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: art.min + art.size() * p,
+                    uv: uv.min + uv.size() * p,
+                    color: Color32::from_rgba_unmultiplied(163, 163, 163, alpha),
+                });
+            }
+            if i > 0 {
+                mesh.add_triangle(i - 2, i - 1, i);
+                mesh.add_triangle(i, i - 1, i + 1);
+            }
+        }
+        ui.painter().add(mesh);
+    }
+    let left = rect.left() + 24.0;
+    let width = (lyrics_left - left - 24.0).min(454.0);
+    let y = rect.bottom() - 105.0;
+    let mut info = ui.new_child(
+        UiBuilder::new().max_rect(Rect::from_min_size(pos2(left, y - 70.0), vec2(width, 64.0))),
+    );
+    for (s, font) in [
+        (&now.title, theme::bold(22.0)),
+        (&now.subtitle, theme::regular(15.0)),
+    ] {
+        info.add(
+            egui::Label::new(egui::RichText::new(s).font(font).color(Color32::WHITE)).truncate(),
+        );
+    }
+    let slider = Rect::from_center_size(pos2(left + width * 0.5, y), vec2(width, 20.0));
+    let duration = now.duration_ms.max(1);
+    match widgets::thin_slider_at(
+        ui,
+        palette,
+        egui::Id::unique("spicy-fullscreen-seek"),
+        &gettext(app.locale, "Playback position (%)"),
+        now.position_ms as f32 / duration as f32,
+        slider,
+        None,
+    ) {
+        widgets::SliderEvent::Dragging(v) => app.seek_preview = Some(v),
+        widgets::SliderEvent::Committed(v) => {
+            app.seek_preview = None;
+            app.actions.push(Action::Seek((v * duration as f32) as u32));
+        }
+        widgets::SliderEvent::None => {}
+    }
+    let shown = app
+        .seek_preview
+        .map_or(now.position_ms, |v| (v * duration as f32) as u32);
+    for (x, align, time) in [
+        (left, egui::Align2::LEFT_TOP, shown),
+        (left + width, egui::Align2::RIGHT_TOP, now.duration_ms),
+    ] {
+        ui.painter().text(
+            pos2(x, y + 9.0),
+            align,
+            crate::util::format_duration_ms(time),
+            theme::regular(12.0),
+            Color32::from_white_alpha(210),
+        );
+    }
+}
+
+/// The cover, progress and song identity on the left of the full-screen
+/// words. Spotify centres the title and artist under the progress bar and
+/// puts the elapsed time left of the bar and the duration right of it.
+fn media_panel(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    now: &crate::app::NowPlaying,
+    cover: Rect,
+) {
     ui.painter().add(
         egui::epaint::Shadow {
-            offset: [0, 20],
-            blur: 54,
+            offset: [0, 18],
+            blur: 48,
             spread: 0,
-            color: Color32::from_black_alpha(145),
+            color: Color32::from_black_alpha(115),
         }
-        .as_shape(cover, 10.0),
+        .as_shape(cover, 8.0),
     );
     widgets::playing_cover(
         ui,
-        &theme::Palette::dark(),
+        palette,
         app.backend.art(),
         "spicy-fullscreen",
         now.art_url.as_deref().or(now.art_small.as_deref()),
         cover,
-        10.0,
+        8.0,
     );
-    let bar = Rect::from_min_size(
-        pos2(cover.left(), cover.bottom() + 18.0),
-        vec2(cover.width(), 3.0),
-    );
-    let painter = ui.painter();
-    painter.rect_filled(bar, 2.0, Color32::from_white_alpha(48));
-    let progress = if now.duration_ms == 0 {
-        0.0
+    let duration = now.duration_ms;
+    let position = now.position_ms;
+    let fraction = if duration > 0 {
+        (position as f32 / duration as f32).clamp(0.0, 1.0)
     } else {
-        (now.position_ms as f32 / now.duration_ms as f32).clamp(0.0, 1.0)
+        0.0
     };
-    let played = Rect::from_min_size(bar.min, vec2(bar.width() * progress, bar.height()));
-    painter.rect_filled(played, 2.0, Color32::from_white_alpha(235));
+    let bar_y = cover.bottom() + 32.0;
+    let time_room = 64.0_f32.min(cover.width() * 0.18);
+    let track_left = cover.left() + time_room;
+    let track_right = cover.right() - time_room;
+    let slider_rect = Rect::from_min_max(
+        pos2(track_left, bar_y - 8.0),
+        pos2(track_right, bar_y + 8.0),
+    );
+    match widgets::thin_slider_at(
+        ui,
+        palette,
+        egui::Id::unique("spicy-fullscreen-seek"),
+        &gettext(app.locale, "Playback position (%)"),
+        fraction,
+        slider_rect,
+        None,
+    ) {
+        widgets::SliderEvent::Dragging(value) => app.seek_preview = Some(value),
+        widgets::SliderEvent::Committed(value) => {
+            app.seek_preview = None;
+            if duration > 0 {
+                app.actions
+                    .push(Action::Seek((value * duration as f32) as u32));
+            }
+        }
+        widgets::SliderEvent::None => {}
+    }
+    let shown = match app.seek_preview {
+        Some(fraction) => (fraction * duration as f32) as u32,
+        None => position,
+    };
+    let painter = ui.painter();
+    // Spicy's full-screen seek bar is thicker than the player bar's hairline.
+    let bar = Rect::from_center_size(slider_rect.center(), vec2(slider_rect.width(), 10.0));
+    painter.rect_filled(bar, 5.0, Color32::from_white_alpha(64));
+    let filled = Rect::from_min_max(
+        bar.min,
+        pos2(
+            bar.left() + bar.width() * app.seek_preview.unwrap_or(fraction).clamp(0.0, 1.0),
+            bar.max.y,
+        ),
+    );
+    painter.rect_filled(filled, 5.0, Color32::WHITE);
+    let time_font = theme::regular(12.5);
+    let time_color = Color32::from_white_alpha(190);
     painter.text(
-        pos2(bar.left(), bar.bottom() + 6.0),
-        egui::Align2::LEFT_TOP,
-        format_time(now.position_ms),
-        theme::regular(11.0),
-        Color32::from_white_alpha(175),
+        pos2(track_left - 10.0, bar_y),
+        egui::Align2::RIGHT_CENTER,
+        crate::util::format_duration_ms(shown),
+        time_font.clone(),
+        time_color,
     );
     painter.text(
-        pos2(bar.right(), bar.bottom() + 6.0),
-        egui::Align2::RIGHT_TOP,
-        format_time(now.duration_ms),
-        theme::regular(11.0),
-        Color32::from_white_alpha(175),
+        pos2(track_right + 10.0, bar_y),
+        egui::Align2::LEFT_CENTER,
+        crate::util::format_duration_ms(duration),
+        time_font,
+        time_color,
     );
-    let text = Rect::from_min_max(
-        pos2(cover.left(), bar.bottom() + 24.0),
-        pos2(cover.right(), column.bottom()),
+    let text_rect = Rect::from_min_max(
+        pos2(cover.left() - 24.0, bar_y + 24.0),
+        pos2(cover.right() + 24.0, cover.bottom() + 190.0),
     );
     let mut text = ui.new_child(
         UiBuilder::new()
-            .max_rect(text)
+            .max_rect(text_rect)
             .layout(Layout::top_down(Align::Center)),
     );
-    text.spacing_mut().item_spacing.y = 3.0;
+    text.spacing_mut().item_spacing.y = 5.0;
     text.add(
         egui::Label::new(
             egui::RichText::new(&now.title)
-                .font(theme::semibold(21.0))
+                .font(theme::semibold(33.0))
                 .color(Color32::WHITE),
         )
         .wrap(),
@@ -549,83 +684,352 @@ fn media_panel(app: &mut App, ui: &mut egui::Ui, column: Rect) {
     text.add(
         egui::Label::new(
             egui::RichText::new(&now.subtitle)
-                .font(theme::regular(13.5))
-                .color(Color32::from_white_alpha(190)),
+                .font(theme::regular(21.0))
+                .color(Color32::from_white_alpha(200)),
         )
         .wrap(),
     );
-    if let Loadable::Loaded(Some(lyrics)) = &app.lyrics
-        && let Some(attribution) = lyrics.attribution.as_ref()
-    {
-        text.add_space(2.0);
-        text.add(
-            egui::Label::new(
-                egui::RichText::new(format!(
-                    "{} {}",
-                    gettext(app.locale, "Lyrics by"),
-                    attribution.provider
-                ))
-                .font(theme::medium(11.0))
-                .color(Color32::from_white_alpha(125)),
-            )
-            .wrap(),
+}
+
+/// The hover controls Spotify lays over the full-screen cover: the toolbar
+/// along its top, save and play in the middle, and shuffle, previous, play,
+/// next and repeat along its bottom.
+fn overlay_controls(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    now: &crate::app::NowPlaying,
+    cover: Rect,
+) {
+    let wide = wide_art(ui);
+    if !wide {
+        ui.painter()
+            .rect_filled(cover, 8.0, Color32::from_black_alpha(48));
+    }
+    // Top toolbar.
+    let slot_width = ((cover.width() - 12.0) / 5.0).min(52.0);
+    let bar_size = vec2(5.0 * slot_width + 12.0, 50.0);
+    let bar = Rect::from_center_size(
+        pos2(
+            cover.center().x,
+            cover.top()
+                + if wide {
+                    36.0
+                } else {
+                    (cover.height() * 0.12).max(28.0)
+                },
+        ),
+        bar_size,
+    );
+    ui.painter()
+        .rect_filled(bar, 18.0, Color32::from_black_alpha(126));
+    let icon_size = 17.0;
+    let mut x = bar.left() + 6.0;
+    let mut slot = |width: f32| {
+        let rect = Rect::from_center_size(pos2(x + width / 2.0, bar.center().y), vec2(width, 32.0));
+        x += width;
+        rect
+    };
+    let top_buttons: [(Icon, u64); 5] = [
+        (Icon::PanelLeft, 0),
+        (Icon::Square, 1),
+        (Icon::Shrink, 2),
+        (Icon::Settings, 3),
+        (Icon::X, 4),
+    ];
+    for (icon, index) in top_buttons {
+        let cell = slot(slot_width);
+        let (label, action) = match index {
+            0 => (gettext(app.locale, "Album cover"), None),
+            1 => (
+                gettext(app.locale, "Mini player"),
+                Some(Action::ToggleWinampWindow),
+            ),
+            2 => (
+                gettext(app.locale, "Leave full screen (Esc)"),
+                Some(Action::SetLyricsFullscreen(false)),
+            ),
+            3 => (gettext(app.locale, "Settings"), None),
+            _ => (
+                gettext(app.locale, "Close Spicy Lyrics (Esc)"),
+                Some(Action::ToggleSpicyLyrics),
+            ),
+        };
+        if theme::icon_button_at(
+            ui,
+            egui::Id::unique(("spicy-fullscreen-top", index)),
+            cell,
+            icon,
+            icon_size,
+            Color32::from_white_alpha(225),
+            Color32::WHITE,
+            false,
+            &label,
+        )
+        .clicked()
+        {
+            if index == 0 {
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique("spicy-wide-art"), !wide));
+            } else if index == 3 {
+                app.actions.push(Action::SetLyricsFullscreen(false));
+                app.actions.push(Action::Open(Page::Settings));
+            } else if index == 4 {
+                app.actions.push(Action::SetLyricsFullscreen(false));
+                app.actions.push(Action::ToggleSpicyLyrics);
+            } else if let Some(action) = action {
+                app.actions.push(action);
+            }
+        }
+    }
+    // One transport row leaves the centre for the saved state.
+    if !now.is_episode {
+        let saved = app.is_saved(&now.uri).unwrap_or(false);
+        let side = if wide { 26.0 } else { cover.width() * 0.46 };
+        let heart = Rect::from_center_size(
+            if wide {
+                pos2(cover.left() + 18.0, cover.bottom() - 42.0)
+            } else {
+                cover.center()
+            },
+            vec2(side, side),
         );
+        let response = ui.interact(
+            heart,
+            egui::Id::unique("spicy-fullscreen-save"),
+            Sense::click(),
+        );
+        let label = gettext(
+            app.locale,
+            if saved {
+                "Remove from Liked Songs"
+            } else {
+                "Save to Liked Songs"
+            },
+        );
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+        theme::paint_icon(
+            ui,
+            if saved {
+                Icon::HeartFilled
+            } else {
+                Icon::Heart
+            },
+            heart,
+            side,
+            Color32::from_white_alpha(if response.hovered() { 255 } else { 218 }),
+        );
+        theme::focus_ring(ui, &response);
+        if response.on_hover_text(label).clicked() {
+            app.actions.push(Action::ToggleSaved(now.uri.clone()));
+        }
     }
+    // Bottom transport.
+    let bottom_y = cover.bottom()
+        - if wide {
+            42.0
+        } else {
+            (cover.height() * 0.115).max(24.0)
+        };
+    let cell_w = if wide {
+        ((cover.width() - 132.0) / 5.0).clamp(20.0, 50.0)
+    } else {
+        (cover.width() / 5.0).min(70.0)
+    };
+    let total = 5.0 * cell_w;
+    let mut x = cover.center().x - total / 2.0 - if wide { 20.0 } else { 0.0 };
+    let transport: [(Icon, &str, u8); 5] = [
+        (Icon::Shuffle, "Shuffle", 0),
+        (Icon::SkipBackFilled, "Previous", 1),
+        (Icon::PlayFilled, "Play", 2),
+        (Icon::SkipForwardFilled, "Next", 3),
+        (Icon::Repeat, "Repeat", 4),
+    ];
+    let shuffle = now.shuffle;
+    let repeat = now.repeat != crate::player::RepeatMode::Off;
+    for (icon, label, action) in transport {
+        let icon = match (action, repeat) {
+            (2, _) if now.playing => Icon::PauseFilled,
+            (4, true) if now.repeat == crate::player::RepeatMode::Track => Icon::Repeat1,
+            _ => icon,
+        };
+        let cell = Rect::from_center_size(pos2(x + cell_w / 2.0, bottom_y), vec2(cell_w, 42.0));
+        x += cell_w;
+        let active = (action == 0 && shuffle) || (action == 4 && repeat);
+        let color = if active {
+            Color32::WHITE
+        } else {
+            Color32::from_white_alpha(190)
+        };
+        let label = if action == 2 && now.playing {
+            "Pause"
+        } else {
+            label
+        };
+        let icon_size = if action == 2 {
+            31.0
+        } else if action == 1 || action == 3 {
+            27.0
+        } else {
+            21.0
+        };
+        if theme::icon_button_at(
+            ui,
+            egui::Id::unique(("spicy-fullscreen-transport", action)),
+            cell,
+            icon,
+            icon_size,
+            color,
+            Color32::WHITE,
+            false,
+            &gettext(app.locale, label),
+        )
+        .clicked()
+        {
+            match action {
+                0 => app.actions.push(Action::ToggleShuffle),
+                1 => app.actions.push(Action::Previous),
+                2 => app.actions.push(Action::TogglePlay),
+                3 => app.actions.push(Action::Next),
+                _ => app.actions.push(Action::CycleRepeat),
+            }
+        }
+    }
+    let _ = palette;
 }
 
-fn format_time(ms: u32) -> String {
-    let seconds = ms / 1_000;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-/// The playing cover's blurred backdrop under a dark scrim and an accent
-/// bloom, so the words read whatever the art is.
-fn backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
-    theme::apply_local(ui, &theme::Palette::dark());
-    let art = app
+/// The vertical volume pill Spotify shows along the right edge in full
+/// screen. It appears while the pointer is near that edge or the cover.
+fn volume_overlay(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette, rect: Rect) {
+    let pill = Rect::from_center_size(
+        pos2(rect.right() - 34.0, rect.center().y),
+        vec2(32.0, (rect.height() * 0.43).clamp(104.0, 178.0)),
+    );
+    ui.painter()
+        .rect_filled(pill, 20.0, Color32::from_black_alpha(96));
+    let volume = app
         .now_playing()
-        .and_then(|now| now.art_url.or(now.art_small));
-    let painter = ui.painter().with_clip_rect(rect);
-    match app
-        .lyrics_backdrop
-        .texture(ui.ctx(), app.backend.art(), art.as_deref())
+        .map(|now| now.volume_percent)
+        .unwrap_or_else(|| crate::app::volume_to_percent(app.local.volume));
+    let shown = match app.volume_preview {
+        Some(fraction) => (fraction * 100.0).round() as u8,
+        None => volume,
+    };
+    let icon = match shown {
+        0 => Icon::VolumeX,
+        1..=33 => Icon::Volume,
+        34..=66 => Icon::Volume1,
+        _ => Icon::Volume2,
+    };
+    let icon_cell =
+        Rect::from_center_size(pos2(pill.center().x, pill.top() + 24.0), vec2(32.0, 32.0));
+    if theme::icon_button_at(
+        ui,
+        egui::Id::unique("spicy-fullscreen-volume-icon"),
+        icon_cell,
+        icon,
+        17.0,
+        Color32::from_white_alpha(220),
+        Color32::WHITE,
+        false,
+        &if shown == 0 {
+            gettext(app.locale, "Unmute")
+        } else {
+            gettext(app.locale, "Mute")
+        },
+    )
+    .clicked()
     {
-        Some(texture) => {
-            // Cover-cropped like the reference's full-bleed art: a square
-            // cover fills a wide window by its edges, never stretched.
-            let uv = cover_uv(rect.size(), texture.resolution_vec2());
-            painter.image(texture.id(), rect, uv, Color32::from_gray(200));
+        app.actions.push(Action::ToggleMute);
+    }
+    let track = Rect::from_min_max(
+        pos2(pill.center().x - 2.5, pill.top() + 46.0),
+        pos2(pill.center().x + 2.5, pill.bottom() - 16.0),
+    );
+    ui.painter()
+        .rect_filled(track, 3.0, Color32::from_white_alpha(60));
+    let fraction = f32::from(shown) / 100.0;
+    let filled_top = track.bottom() - track.height() * fraction;
+    ui.painter().rect_filled(
+        Rect::from_min_max(pos2(track.left(), filled_top), track.max),
+        3.0,
+        Color32::WHITE,
+    );
+    let hit = track.expand2(vec2(14.0, 4.0));
+    let response = ui.interact(
+        hit,
+        egui::Id::unique("spicy-fullscreen-volume-slider"),
+        Sense::click_and_drag(),
+    );
+    if response.is_pointer_button_down_on()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let value = (1.0 - (pos.y - track.top()) / track.height()).clamp(0.0, 1.0);
+        app.volume_preview = Some(value);
+        app.actions
+            .push(Action::PreviewVolume((value * 100.0).round() as u8));
+    }
+    if (response.drag_stopped() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let value = (1.0 - (pos.y - track.top()) / track.height()).clamp(0.0, 1.0);
+        app.volume_preview = None;
+        app.actions
+            .push(Action::SetVolume((value * 100.0).round() as u8));
+    }
+    let _ = palette;
+}
+
+/// Two crops of the same cached blur drift in opposite directions.
+/// Only texture coordinates change, never the decoded image.
+fn drifting_crop(base: Rect, phase: f32) -> Rect {
+    let size = base.size() * (0.69 + 0.08 * (phase * 0.71).cos());
+    let travel = (vec2(1.0, 1.0) - size) * 0.47;
+    let center = base.center() + travel * vec2(phase.sin(), (phase * 0.83).cos());
+    Rect::from_center_size(center, size)
+}
+
+fn paint_backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect, radius: f32) {
+    theme::apply_local(ui, &theme::Palette::dark());
+    let now = app.now_playing();
+    let moving = !crate::motion::reduced(ui.ctx()) && app.settings.spicy_motion.scale() > 0.0;
+    let phase = if moving {
+        now.as_ref().map_or(0.0, |n| n.position_ms as f32 * 0.00023)
+    } else {
+        0.0
+    };
+    let art = now
+        .as_ref()
+        .and_then(|n| n.art_url.as_deref().or(n.art_small.as_deref()));
+    let seed = app
+        .now_playing_palette()
+        .and_then(|colors| colors.iter().copied().find(|c| crate::images::has_hue(*c)));
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+    painter.rect_filled(rect, radius, Color32::from_rgb(13, 12, 18));
+    if let Some(texture) = app
+        .lyrics_backdrop
+        .texture(ui.ctx(), app.backend.art(), art)
+    {
+        let base = cover_uv(rect.size(), texture.resolution_vec2());
+        for (angle, alpha) in [(phase, 255), (-phase + 2.1, 119)] {
+            egui::Image::new(texture)
+                .uv(drifting_crop(base, angle))
+                .corner_radius(radius)
+                .tint(Color32::from_rgba_unmultiplied(165, 165, 165, alpha))
+                .paint_at(ui, rect);
         }
-        None => {
-            // No cover to blur yet: keep Spicy's coloured field rather than
-            // dropping to a flat black sheet.
-            painter.rect_filled(rect, 0.0, Color32::from_rgb(12, 13, 15));
-            let accent = app.palette.accent;
-            widgets::paint_vertical_gradient(
-                ui,
-                rect,
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 64),
-                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 7),
-            );
+        if moving && now.as_ref().is_some_and(|n| n.playing) {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
     }
-    widgets::paint_vertical_gradient(
-        ui,
-        rect,
-        Color32::from_black_alpha(110),
-        Color32::from_black_alpha(195),
-    );
-    let accent = app.palette.accent;
-    let bloom = Rect::from_min_max(
-        rect.min,
-        pos2(rect.right(), rect.top() + rect.height() * 0.45),
-    );
-    widgets::paint_vertical_gradient(
-        ui,
-        bloom,
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 22),
-        Color32::TRANSPARENT,
-    );
+    let wash = if let Some([r, g, b]) = seed {
+        let scale = 146.0 / f32::from(r.max(g).max(b));
+        let [r, g, b] = [r, g, b].map(|v| (f32::from(v) * scale) as u8);
+        Color32::from_rgba_unmultiplied(r, g, b, 100)
+    } else {
+        Color32::from_black_alpha(55)
+    };
+    painter.rect_filled(rect, radius, wash);
 }
 
 /// The `uv` window that fills `view` with `image` without stretching it.
@@ -637,80 +1041,6 @@ fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
         vec2(ratio, 1.0)
     };
     Rect::from_center_size(pos2(0.5, 0.5), size)
-}
-
-fn header(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
-    let top = rect.top() + theme::titlebar_inset(ui.ctx()) + 20.0;
-    let band = Rect::from_min_size(
-        pos2(rect.left() + 28.0, top),
-        vec2((rect.width() - 56.0).max(120.0), 30.0),
-    );
-    let mut row = ui.new_child(
-        UiBuilder::new()
-            .max_rect(band)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    theme::icon(&mut row, Icon::Sparkles, 15.0, app.palette.accent);
-    row.add_space(4.0);
-    theme::text(
-        &mut row,
-        gettext(app.locale, "Spicy Lyrics"),
-        theme::bold(15.0),
-        Color32::WHITE,
-    );
-    let palette = theme::Palette::dark();
-    row.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if theme::icon_button(
-            ui,
-            Icon::X,
-            18.0,
-            Color32::WHITE,
-            Color32::WHITE,
-            &gettext(app.locale, "Close Spicy Lyrics (Esc)"),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ToggleSpicyLyrics);
-        }
-        if theme::icon_button(
-            ui,
-            Icon::Shrink,
-            18.0,
-            Color32::WHITE,
-            Color32::WHITE,
-            &gettext(app.locale, "Leave full screen (Esc)"),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::SetLyricsFullscreen(false));
-        }
-        if theme::icon_button(
-            ui,
-            Icon::Settings,
-            18.0,
-            Color32::WHITE,
-            Color32::WHITE,
-            &gettext(app.locale, "Settings"),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::SetLyricsFullscreen(false));
-            app.actions.push(Action::Open(Page::Settings));
-        }
-        let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
-        if loaded
-            && !app.lyrics_following
-            && theme::pill_button(
-                ui,
-                &palette,
-                &pgettext(app.locale, "lyrics", "Follow"),
-                false,
-            )
-            .clicked()
-        {
-            app.actions.push(Action::FollowLyrics);
-        }
-    });
 }
 
 /// The room the lyrics and their messages take, below the header.
@@ -1095,6 +1425,59 @@ fn notice(
 /// How many lines the Now Playing preview shows, the sung one included.
 const NOW_PLAYING_LINES: usize = 5;
 
+/// One of the round controls in the Now Playing lyrics block's header.
+fn preview_button(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    icon: Icon,
+    tooltip: &str,
+) -> egui::Response {
+    let side = if ui.max_rect().width() >= 140.0 {
+        38.0
+    } else {
+        30.0
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
+    let hovered = response.hovered() || response.has_focus();
+    let centre = rect.center();
+    let (fill, outline, color) = if palette.dark {
+        // Spotify's card controls are quiet translucent white rings over the
+        // artwork, not tinted by the cover's palette.
+        (
+            Color32::from_white_alpha(if hovered { 34 } else { 14 }),
+            Color32::from_white_alpha(if hovered { 110 } else { 70 }),
+            if hovered {
+                Color32::WHITE
+            } else {
+                Color32::from_white_alpha(235)
+            },
+        )
+    } else {
+        (
+            if hovered {
+                palette.surface_hover
+            } else {
+                palette.surface
+            },
+            palette.outline,
+            if hovered {
+                palette.text
+            } else {
+                palette.secondary
+            },
+        )
+    };
+    let radius = (side - 1.0) * 0.5;
+    ui.painter().circle_filled(centre, radius, fill);
+    ui.painter()
+        .circle_stroke(centre, radius, egui::Stroke::new(1.0, outline));
+    theme::paint_icon(ui, icon, rect, 14.0, color);
+    theme::focus_ring(ui, &response);
+    response.on_hover_text(tooltip)
+}
+
 /// The small live lyrics block in the Now Playing column: the same Spicy
 /// renderer the column and full view use, showing a few lines around the sung
 /// one with word fills, letter swells and glow, and a way into the full view.
@@ -1109,29 +1492,44 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     let uri = &now.uri;
     let position = now.position_ms;
     ui.horizontal(|ui| {
-        theme::section_title(ui, palette, &gettext(app.locale, "Spicy Lyrics"));
+        let heading = gettext(app.locale, "Lyrics");
+        theme::text(ui, heading.as_ref(), theme::bold(19.0), palette.text);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::icon_button(
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // Three round controls, as Spotify's Lyrics block has: open the
+            // lyrics page, full screen, and the standard lyrics column.
+            if preview_button(
                 ui,
+                palette,
+                Icon::ChevronUp,
+                &gettext(app.locale, "Spicy Lyrics page"),
+            )
+            .clicked()
+            {
+                app.actions.push(Action::ToggleSpicyLyrics);
+            }
+            if preview_button(
+                ui,
+                palette,
                 Icon::Expand,
-                15.0,
-                palette.secondary,
-                palette.text,
                 &gettext(app.locale, "Full screen lyrics"),
             )
             .clicked()
             {
                 // The full view this expands into is Spicy's own, so the
-                // column flag goes on first: fullscreen without it would
-                // open the ordinary lyrics view instead.
+                // page flag goes on first: fullscreen without it would open
+                // the ordinary lyrics view instead.
                 if !app.spicy_lyrics {
                     app.actions.push(Action::ToggleSpicyLyrics);
                 }
                 app.actions.push(Action::SetLyricsFullscreen(true));
             }
+            if preview_button(ui, palette, Icon::Mic, &gettext(app.locale, "Lyrics")).clicked() {
+                app.actions.push(Action::ToggleLyricsPanel);
+            }
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(25.0);
     let lyrics = match &app.lyrics {
         Loadable::Loaded(Some(lyrics))
             if app.lyrics_uri.as_deref() == Some(uri.as_str()) && !lyrics.instrumental =>
@@ -1161,19 +1559,17 @@ pub fn now_playing(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     // leaving the block mostly empty there. Before the first line the
     // window is the song's opening, dots and all.
     let start = match active {
-        Some(active) => active
-            .saturating_sub(1)
-            .min(lyrics.lines.len().saturating_sub(NOW_PLAYING_LINES)),
+        Some(active) => active.min(lyrics.lines.len().saturating_sub(NOW_PLAYING_LINES)),
         None => 0,
     };
     let end = (start + NOW_PLAYING_LINES).min(lyrics.lines.len());
     let width = ui.available_width();
     let word_synced = lyrics.lines.iter().any(|line| !line.syllables.is_empty());
-    // Spicy's sidebar type is larger than this block can hold, so its shapes
-    // are drawn at the size the column has room for.
-    let size = (width * 0.052).clamp(14.5, 17.5);
-    let gap = line_gap(width, lyrics.synced, word_synced).max(5.0);
-    let motion_id = egui::Id::new("spicy-now-playing-motion");
+    // Spotify's Now Playing block sets its preview large, so the next lines
+    // read like the lyrics card in its column.
+    let size = (width * 0.10).clamp(22.0, 29.0);
+    let gap = line_gap(width, lyrics.synced, word_synced).max(6.0);
+    let motion_id = egui::Id::unique("spicy-now-playing-motion");
     let mut motion = ui
         .ctx()
         .data_mut(|data| data.remove_temp::<Motion>(motion_id))
@@ -1372,6 +1768,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
         .data_mut(|data| data.remove_temp::<Motion>(motion_id))
         .unwrap_or_default();
     motion.begin(&now.uri);
+    if app.lyrics_line_shown.is_none() && app.lyrics_following {
+        motion.scrolled = None;
+    }
     let interludes = interludes(lyrics);
 
     let active = lyrics.active_line(now.position_ms);
@@ -1401,16 +1800,37 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
     let viewport = ui.available_rect_before_wrap();
     let size = lyric_size(width, fullscreen, lyrics.synced);
     let word_synced = lyrics.lines.iter().any(|line| !line.syllables.is_empty());
-    let gap = line_gap(width, lyrics.synced, word_synced);
+    let gap =
+        line_gap(width, lyrics.synced, word_synced) + if lyrics.synced { size * 0.43 } else { 0.0 };
     let has_duet = lyrics.lines.iter().any(|line| line.opposite_aligned);
     let manual_scroll = ui.rect_contains_pointer(viewport)
         && ui.input(|input| {
             input.smooth_scroll_delta.y != 0.0
                 || (input.pointer.primary_down() && input.pointer.delta().y != 0.0)
         });
-    let following = app.lyrics_following && !manual_scroll;
-    let follow = following;
-    let animation = crate::motion::scroll(ui.ctx(), 0.45);
+    if manual_scroll {
+        motion.last_scroll = Some(Instant::now());
+    }
+    let resume = !app.lyrics_following
+        && !manual_scroll
+        && now.playing
+        && motion
+            .last_scroll
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(5));
+    if resume {
+        app.actions.push(Action::FollowLyrics);
+        motion.last_scroll = None;
+    }
+    let following = (app.lyrics_following || resume) && !manual_scroll;
+    let window_fullscreen = app.lyrics_fullscreen.is_some();
+    let animation = crate::motion::scroll(
+        ui.ctx(),
+        if app.settings.spicy_motion.scale() == 0.0 {
+            0.0
+        } else {
+            0.37
+        },
+    );
     let spring_dt = spring_dt(ui.ctx(), motion.dt, app.settings.spicy_motion);
     // The sheet is borrowed, not cloned per frame: the actions the lines
     // push and the settings they read split off the app here.
@@ -1425,6 +1845,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
     // hovered or scrolled, then halfway white) rides over the lines' 5cqw
     // right padding, as the reference's auto-hiding thumb does.
     egui::ScrollArea::vertical()
+        .scroll_bar_visibility(if window_fullscreen {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        } else {
+            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+        })
         .id_salt(("spicy-lyrics-scroll", &now.uri, fullscreen))
         .auto_shrink([false, false])
         .show(&mut ui, |ui| {
@@ -1615,9 +2040,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
             // Scroll only after the lines, credits and bottom spacer are all
             // allocated, so the target is never clamped to the content built
             // so far. That clamp is what kept the active line above centre.
-            // Once per row (and per window size), not every frame: a fresh
-            // 0.45s glide every frame would chase its own tail.
-            if follow {
+            // Starting a new glide every frame would keep chasing the target.
+            if following {
                 let key = (
                     active_target.map_or(-1, |(_, marker)| marker),
                     viewport.width().round() as u32,
@@ -1626,7 +2050,12 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
                 if motion.scrolled != Some(key) {
                     motion.scrolled = Some(key);
                     match active_target {
-                        Some((rect, _)) => show_sung_line(ui, rect, Some(animation), SUNG_LINE_AT),
+                        Some((rect, _)) => show_sung_line(
+                            ui,
+                            rect,
+                            Some(animation),
+                            if window_fullscreen { 0.475 } else { 0.53 },
+                        ),
                         None if lyrics.synced => {
                             ui.scroll_to_rect_animation(top_rect, Some(Align::Min), animation)
                         }
@@ -1640,8 +2069,26 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
     let animating = motion.animating();
     ui.ctx()
         .data_mut(|data| data.insert_temp(motion_id, motion));
-    // Scrolling by hand means the reader wants to look elsewhere; the Follow
-    // button in the header picks the song back up.
+    if !following && !manual_scroll {
+        let mut button = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_center_size(
+                    pos2(viewport.center().x, viewport.bottom() - 30.0),
+                    vec2(150.0, 40.0),
+                ))
+                .layout(Layout::top_down(Align::Center)),
+        );
+        if theme::pill_button(
+            &mut button,
+            &palette,
+            &crate::i18n::pgettext(locale, "lyrics", "Follow"),
+            false,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::FollowLyrics);
+        }
+    }
     if manual_scroll && app.lyrics_following {
         app.actions.push(Action::PauseLyricsFollow);
     }
@@ -1774,7 +2221,10 @@ fn paint_glyphs(
             continue;
         }
         for (ring, weight) in [(1.0, 0.45), (0.66, 0.7), (0.33, 1.35)] {
-            let alpha = (f32::from(glyph.0.halo_alpha) * weight / 24.0).max(1.0) as u8;
+            let alpha = (f32::from(glyph.0.halo_alpha) * weight / 20.0).round() as u8;
+            if alpha == 0 {
+                continue;
+            }
             let r = glyph.0.halo_radius * ring;
             for offset in [
                 vec2(-r, 0.0),
@@ -1814,7 +2264,7 @@ fn paint_glyphs(
         );
     }
     for glyph in glyphs {
-        if glyph.fill <= 0.001 {
+        if glyph.fill <= 0.0 && (glyph.fill == 0.0 || glyph.fill <= -FILL_BAND || glyph.vertical) {
             continue;
         }
         let rect = Rect::from_min_size(glyph.pos, glyph.galley.size());
@@ -1828,7 +2278,17 @@ fn paint_glyphs(
                 edge,
             )
         } else {
-            horizontal_fill(rect, glyph.fill, glyph.from_right)
+            let (solid, band, edge) = horizontal_fill(rect, glyph.fill.max(0.0), glyph.from_right);
+            let lead = rect.width() * glyph.fill.min(0.0);
+            (
+                solid,
+                band,
+                if glyph.from_right {
+                    edge - lead
+                } else {
+                    edge + lead
+                },
+            )
         };
         let solid = solid.intersect(rect).intersect(clip);
         if solid.width() > 0.0 && solid.height() > 0.0 {
@@ -2067,6 +2527,7 @@ struct Motion {
     /// row's index, negated past -1 for an interlude's ordinal. A line
     /// change scrolls once instead of chasing its target every frame.
     scrolled: Option<(i32, u32, u32)>,
+    last_scroll: Option<Instant>,
 }
 
 /// Shaped letter centres by syllable text, at one text size.
@@ -2085,6 +2546,7 @@ impl Motion {
             self.centres.clear();
             self.glyphs.clear();
             self.scrolled = None;
+            self.last_scroll = None;
             self.last_frame = Some(now);
             self.dt = 0.0;
             return;
@@ -2601,12 +3063,16 @@ fn draw_line(
                 &unit.text,
                 animated_font(size * inactive_word_scale(precise, sung_past, line_scale)),
                 pos2(painted_center, unit_y),
-                if blur > 0.02 { paint_alpha } else { 0 },
+                if blur > 0.02 {
+                    (f32::from(paint_alpha) * 0.68) as u8
+                } else {
+                    0
+                },
                 blur,
                 0.0,
                 false,
                 rtl,
-                paint_alpha,
+                (f32::from(paint_alpha) * (-0.31 * blur).exp()).round() as u8,
                 paint_alpha,
             );
         }
@@ -2753,7 +3219,7 @@ fn draw_line(
                 } else if position >= end {
                     1.0
                 } else {
-                    fill_fraction(letter_p, true)
+                    sweep_edge(letter_p, true)
                 };
                 // Each letter casts its own shadow, as the reference
                 // shadows every letter element: up to 80% white at up to
@@ -2805,7 +3271,7 @@ fn draw_line(
             } else if position >= unit.end_ms {
                 1.0
             } else {
-                fill_fraction(word_p, false)
+                sweep_edge(word_p, false)
             };
             // A sung word's shadow reaches at most 35% white at 6 points
             // of blur, and the glow setting turns it off entirely.
@@ -3013,13 +3479,24 @@ fn progress(position: u32, at: u32, end: u32) -> f32 {
 /// How far the karaoke edge has crossed a word. Held words use the sine curve
 /// from Spicy's letter animation; ordinary words use their linear progress.
 fn fill_fraction(progress: f32, letters: bool) -> f32 {
+    sweep_edge(progress, letters).max(0.0)
+}
+
+/// Keep the feather visible as it enters a word, before the solid fill
+/// arrives. Zero is reserved for inactive glyphs.
+fn sweep_edge(progress: f32, letters: bool) -> f32 {
     let progress = progress.clamp(0.0, 1.0);
     let eased = if letters {
         (progress * std::f32::consts::FRAC_PI_2).sin()
     } else {
         progress
     };
-    (FILL_START + FILL_WIDTH * eased).clamp(0.0, 1.0)
+    let edge = FILL_START + FILL_WIDTH * eased;
+    if edge == 0.0 {
+        f32::EPSILON
+    } else {
+        edge.min(1.0)
+    }
 }
 
 /// A curve's value at `t` (see `Spline::at`): kept as a free function so
@@ -3074,6 +3551,19 @@ mod tests {
         crate::motion::apply(&ctx, false);
         assert_eq!(spring_dt(&ctx, 0.016, SpicyMotion::Normal), 0.016);
         assert_eq!(spring_dt(&ctx, 0.016, SpicyMotion::Off), 0.0);
+    }
+
+    #[test]
+    fn animated_art_stays_inside_the_cover() {
+        for size in [vec2(1536.0, 864.0), vec2(310.0, 640.0)] {
+            let base = cover_uv(size, vec2(640.0, 640.0));
+            assert_ne!(drifting_crop(base, 0.0), drifting_crop(base, 1.0));
+            for t in -100..100 {
+                let crop = drifting_crop(base, t as f32 * 0.1);
+                assert!(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)).contains_rect(crop));
+                assert!((crop.aspect_ratio() - base.aspect_ratio()).abs() < 0.001);
+            }
+        }
     }
 
     #[test]
@@ -3184,6 +3674,7 @@ mod tests {
     #[test]
     fn the_karaoke_fill_crosses_a_word_from_left_to_right() {
         assert_eq!(fill_fraction(0.0, false), 0.0);
+        assert!(sweep_edge(0.05, false) > -FILL_BAND && sweep_edge(0.05, false) < 0.0);
         assert!((fill_fraction(0.5, false) - 0.4).abs() < 0.001);
         assert_eq!(fill_fraction(1.0, false), 1.0);
         // Held words ease into their fill instead of running linearly.

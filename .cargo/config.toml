@@ -11,4 +11,5 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # Fedora. The toolchain file pins the install directory the crate reads.
 # Drop this once projectm-sys finds the library's actual install directory.
 [env]
-CMAKE_TOOLCHAIN_FILE = { value = "packaging/cmake/linux-libdir.cmake", relative = true }
+CMAKE_TOOLCHAIN_FILE = { value = "packaging/cmake/install-libdir.cmake", relative = true }
+FASTFRAME_EGUI_BIDI = "1"

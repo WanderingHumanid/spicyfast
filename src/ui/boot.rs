@@ -4,11 +4,17 @@
 //! Whatever is underneath (the sign-in card while a saved sign-in connects,
 //! Soloist verifying, then the app itself) is painted from the first frame,
 //! so the intro only has to get out of the way once Home has something to
-//! show. It starts with the first loading state instead of after it, plays
-//! once per run, and can be skipped with a click, Esc or Space once it has
-//! had a moment to be seen. Reduced motion and demo screenshots skip it
-//! entirely: the latter land their scripted clicks on the real page, not on
-//! this overlay.
+//! show. It starts with the first loading state instead of after it, and it
+//! starts again whenever a loading state begins after it finished (signing
+//! in by hand, verifying Soloist on a later sign-in): the spinner card
+//! underneath is never shown bare. While that state lasts the intro holds
+//! however long it takes, and once it ends the intro dissolves into whatever
+//! follows, at the latest once Home has answered (or the cap passes with the
+//! page itself underneath). It can be skipped, except while covering a
+//! loading state, with a click, Esc or Space once it has had a moment to be
+//! seen. Reduced motion shows the settled wordmark still, for exactly as
+//! long, and cuts to what follows. Demo screenshots skip it entirely: they
+//! land their scripted clicks on the real page, not on this overlay.
 
 use egui::{Align2, Color32, FontFamily, FontId, Rect, vec2};
 
@@ -26,6 +32,9 @@ const MAX_SHOW: f64 = 4.5;
 const EXIT_SECS: f64 = 0.6;
 /// A click this soon after the start is the one that signed in, not a skip.
 const SKIP_AFTER: f64 = 0.45;
+/// The settled frame reduced motion is shown while a loading state lasts:
+/// every assembly finished, and frozen at this instant nothing moves.
+const STILL_ELAPSED: f64 = 10.0;
 /// The ASCII ramp, sparse to dense, that noise and rain are drawn from.
 const RAMP: &[u8] = b" .:-=+*#%@";
 
@@ -62,10 +71,30 @@ fn boot_id() -> egui::Id {
     egui::Id::unique("spotifast-boot-intro")
 }
 
-/// Whether the intro may hand over to Home: once Home has answered (or going
-/// offline left nothing to wait for), and always by `MAX_SHOW`.
-fn should_exit(elapsed: f64, ready: bool) -> bool {
-    elapsed >= MAX_SHOW || (elapsed >= MIN_SHOW && ready)
+/// Whether the intro may hand over to what is underneath: once Home has
+/// answered (or going offline left nothing to wait for), and always by
+/// `MAX_SHOW`, but never while covering a loading state: the cap exists so
+/// Home's own loading rows can take over from the page, not so the spinner
+/// card underneath can be left bare.
+fn should_exit(elapsed: f64, ready: bool, loading: bool) -> bool {
+    !loading && (elapsed >= MAX_SHOW || (elapsed >= MIN_SHOW && ready))
+}
+
+/// Whether what is underneath is showing the sign-in card's spinner, the
+/// old loading screen this intro replaces: signing in (saved, by hand, or
+/// waiting for the browser) before there is a signed-in app, or Soloist
+/// verifying once there is one.
+fn loading_view(app: &App) -> bool {
+    if app.is_connected() && app.user.is_some() {
+        app.soloist_view() == crate::app::SoloistView::Loading
+    } else {
+        matches!(
+            app.auth,
+            crate::backend::AuthStatus::Connecting
+                | crate::backend::AuthStatus::Starting
+                | crate::backend::AuthStatus::WaitingForBrowser { .. }
+        ) || (app.is_connected() && app.user.is_none())
+    }
 }
 
 /// The real progress toward a loaded Home, 0..1: connected, Home asked for,
@@ -164,7 +193,10 @@ pub fn active(ctx: &egui::Context) -> bool {
         .is_some_and(|boot| !boot.done)
 }
 
-/// Paints the intro over the window while it runs; a no-op once it is done.
+/// Paints the intro over the window while it runs. Once it is done it is a
+/// no-op, unless what is underneath has become a loading state again
+/// (signing in by hand after launch, Soloist verifying on a later sign-in):
+/// then the intro runs again, so that state is never shown bare.
 pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let now = ctx.input(|input| input.time);
@@ -178,12 +210,36 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
             exit_at: None,
             done: false,
         });
+    // Demo shots and scripted clicks land on the real page.
+    if cfg!(feature = "demo") {
+        boot.done = true;
+        ctx.data_mut(|data| data.insert_temp(boot_id(), boot));
+        return;
+    }
+    let loading = loading_view(app);
+    if boot.done && loading {
+        boot = Boot {
+            started: now,
+            prev: now,
+            peak_awaiting: 0,
+            shown: 0.0,
+            exit_at: None,
+            done: false,
+        };
+    }
     if boot.done {
         return;
     }
-    // Demo shots and scripted clicks land on the real page; reduced motion
-    // is shown where things end, at once.
-    if cfg!(feature = "demo") || crate::motion::reduced(&ctx) {
+    if loading {
+        // Still (or again) covering a loading state: hold, however long it
+        // lasts, and undo a dissolve a flapping state had started.
+        boot.exit_at = None;
+    }
+    // Reduced motion is shown the settled wordmark, still, for exactly as
+    // long as the animated one would cover a loading state, and cuts to
+    // what follows instead of dissolving.
+    let reduced = crate::motion::reduced(&ctx);
+    if reduced && !loading {
         boot.done = true;
         ctx.data_mut(|data| data.insert_temp(boot_id(), boot));
         return;
@@ -211,26 +267,37 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
     // has passed. The press is not claimed: it also lands on the page
     // underneath, so a click aimed at Home both dismisses the intro and
     // presses what it pointed at, instead of vanishing into the overlay.
+    // While covering a loading state nothing is skipped to: what is
+    // underneath is the spinner, and it stays covered until it ends.
     if boot.exit_at.is_none() && elapsed > SKIP_AFTER {
         let pressed = ctx.input(|input| {
             input.pointer.primary_pressed()
                 || input.key_pressed(egui::Key::Escape)
                 || input.key_pressed(egui::Key::Space)
         });
-        if pressed || should_exit(elapsed, ready) {
+        if (pressed && !loading) || should_exit(elapsed, ready, loading) {
             boot.exit_at = Some(now);
         }
     }
 
     let target = progress_target(app.home.requested, app.home.awaiting, boot.peak_awaiting);
-    boot.shown += (target - boot.shown) * (1.0 - (-dt as f32 * 5.0).exp()).min(1.0);
-    if boot.exit_at.is_some() {
-        boot.shown += (1.0 - boot.shown) * (1.0 - (-dt as f32 * 8.0).exp()).min(1.0);
+    if reduced {
+        // Still means still: the bar shows the real progress at once
+        // instead of easing toward it.
+        boot.shown = target;
+    } else {
+        boot.shown += (target - boot.shown) * (1.0 - (-dt as f32 * 5.0).exp()).min(1.0);
+        if boot.exit_at.is_some() {
+            boot.shown += (1.0 - boot.shown) * (1.0 - (-dt as f32 * 8.0).exp()).min(1.0);
+        }
     }
 
-    let exit_e = boot
-        .exit_at
-        .map_or(0.0, |at| ((now - at) / EXIT_SECS).clamp(0.0, 1.0));
+    let exit_e = if reduced {
+        0.0
+    } else {
+        boot.exit_at
+            .map_or(0.0, |at| ((now - at) / EXIT_SECS).clamp(0.0, 1.0))
+    };
     if exit_e >= 1.0 {
         boot.done = true;
         ctx.data_mut(|data| data.insert_temp(boot_id(), boot));
@@ -246,6 +313,23 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
         app.auth,
         crate::backend::AuthStatus::WaitingForBrowser { .. }
     );
+    let soloist_loading = app.is_connected()
+        && app.user.is_some()
+        && app.soloist_view() == crate::app::SoloistView::Loading;
+    // What is being waited for, in the terminal's own terms.
+    let stage = if boot.exit_at.is_some() {
+        gettext(locale, "Ready").into_owned()
+    } else if soloist_loading {
+        app.soloist_wait_message().into_owned()
+    } else if requested && awaiting == 0 {
+        gettext(locale, "Ready").into_owned()
+    } else if waiting_browser {
+        gettext(locale, "Waiting for Spotify in your browser…").into_owned()
+    } else if !requested {
+        gettext(locale, "Connecting to Spotify…").into_owned()
+    } else {
+        gettext(locale, "Loading…").into_owned()
+    };
     let state = boot;
     egui::Area::new(boot_id().with("surface"))
         .order(egui::Order::Foreground)
@@ -257,13 +341,10 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
                 screen,
                 &IntroView {
                     palette: &palette,
-                    locale,
-                    elapsed,
+                    elapsed: if reduced { STILL_ELAPSED } else { elapsed },
                     shown: state.shown,
                     exit_e,
-                    requested,
-                    awaiting,
-                    waiting_browser,
+                    stage: &stage,
                 },
             );
         });
@@ -274,28 +355,22 @@ pub fn overlay(app: &mut App, ui: &mut egui::Ui) {
 #[derive(Clone, Copy)]
 struct IntroView<'a> {
     palette: &'a theme::Palette,
-    locale: crate::i18n::Locale,
     elapsed: f64,
     shown: f32,
     exit_e: f64,
-    requested: bool,
-    awaiting: usize,
-    waiting_browser: bool,
+    stage: &'a str,
 }
 
 fn paint(painter: &egui::Painter, screen: Rect, view: &IntroView<'_>) {
     let IntroView {
         palette,
-        locale,
         elapsed,
         shown,
         exit_e,
-        requested,
-        awaiting,
-        waiting_browser,
+        stage,
     } = *view;
     let overall = (1.0 - ease_in_out(exit_e)) as f32;
-    // The window's own colour, fading out over the Home already underneath.
+    // The window's own colour, fading out over whatever is underneath.
     painter.rect_filled(screen, 0.0, with_alpha(palette.window, overall));
 
     let mono = |size: f32| FontId::new(size, FontFamily::Monospace);
@@ -362,17 +437,8 @@ fn paint(painter: &egui::Painter, screen: Rect, view: &IntroView<'_>) {
         }
     }
 
-    // What is being waited for, in the terminal's own terms, over a bar made
-    // of the same characters.
-    let stage = if exit_e > 0.0 || (requested && awaiting == 0) {
-        gettext(locale, "Ready").into_owned()
-    } else if waiting_browser {
-        gettext(locale, "Waiting for Spotify in your browser…").into_owned()
-    } else if !requested {
-        gettext(locale, "Connecting to Spotify…").into_owned()
-    } else {
-        gettext(locale, "Loading…").into_owned()
-    };
+    // What is being waited for, in the terminal's own terms (decided in
+    // `overlay`, where the app is), over a bar made of the same characters.
     let cursor = if (elapsed * 2.0) % 1.0 < 0.6 {
         "_"
     } else {
@@ -487,14 +553,21 @@ mod tests {
     #[test]
     fn the_intro_waits_for_home_but_never_past_the_cap() {
         assert!(
-            !should_exit(MIN_SHOW - 0.01, true),
+            !should_exit(MIN_SHOW - 0.01, true, false),
             "seen briefly even when ready"
         );
-        assert!(should_exit(MIN_SHOW, true));
-        assert!(!should_exit(MIN_SHOW + 1.0, false), "still waiting on Home");
+        assert!(should_exit(MIN_SHOW, true, false));
         assert!(
-            should_exit(MAX_SHOW, false),
-            "a slow network does not trap it"
+            !should_exit(MIN_SHOW + 1.0, false, false),
+            "still waiting on Home"
+        );
+        assert!(
+            should_exit(MAX_SHOW, false, false),
+            "a slow network does not trap it over the page itself"
+        );
+        assert!(
+            !should_exit(MAX_SHOW + 60.0, true, true),
+            "but a loading state underneath is never uncovered, however long it lasts"
         );
     }
 
@@ -558,7 +631,12 @@ mod tests {
                 autostart: false,
             },
         );
-        // Home asked for and already answered: the intro exits at MIN_SHOW.
+        // Signed in, with no loading state underneath, and Home asked for
+        // and already answered: the intro exits at MIN_SHOW.
+        app.auth = crate::backend::AuthStatus::Connected {
+            username: "someone".to_string(),
+        };
+        app.user = Some(crate::api::models::User::default());
         app.home.requested = true;
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0));
         let mut shapes_at = |t: f64| {
@@ -586,7 +664,11 @@ mod tests {
         // Past exit (started exiting at MIN_SHOW, EXIT_SECS to dissolve) the
         // overlay is done and paints nothing.
         assert_eq!(shapes_at(3.0), 0);
-        assert_eq!(shapes_at(4.0), 0, "and stays done for the rest of the run");
+        assert_eq!(
+            shapes_at(4.0),
+            0,
+            "and stays done while nothing loads again"
+        );
     }
 
     /// The intro already covers the connecting screen, and when the sign-in
@@ -646,6 +728,197 @@ mod tests {
         assert!(shapes_at(1.5, &mut app) > 0, "dissolving, not vanished");
         assert_eq!(shapes_at(2.5, &mut app), 0, "gone well before the cap");
         assert!(!active(&ctx), "and no longer running");
+    }
+
+    #[cfg(not(feature = "demo"))]
+    fn boot_test_app(name: &str) -> App {
+        use crate::{app::AppOptions, backend::Waker, paths::AppDirs, settings::Settings};
+
+        let root = std::env::temp_dir().join(name);
+        App::new(
+            &Waker::default(),
+            AppDirs {
+                config: root.join("config"),
+                state: root.join("state"),
+                cache: root.join("cache"),
+            },
+            Settings::default(),
+            AppOptions {
+                media_controls: false,
+                restore_sign_in: false,
+                tray: false,
+                autostart: false,
+            },
+        )
+    }
+
+    /// Signing in by hand long after launch, once the opening has finished
+    /// and settled into the card, runs the opening again for that wait: the
+    /// card's spinner is never shown bare, however long the browser takes.
+    #[cfg(not(feature = "demo"))]
+    #[test]
+    fn the_intro_runs_again_for_a_sign_in_started_after_it_finished() {
+        use crate::backend::AuthStatus;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = boot_test_app(&format!("spotifast-boot-again-{}", std::process::id()));
+        app.auth = AuthStatus::SignedOut;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0));
+        let shapes_at = |t: f64, app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| overlay(app, ui),
+            );
+            let count = output.shapes.len();
+            output.textures_delta.clear();
+            count
+        };
+        // The launch episode settles signed out and dissolves into the card.
+        assert!(shapes_at(0.0, &mut app) > 0, "paints from the first frame");
+        assert!(shapes_at(1.4, &mut app) > 0, "dissolving into the card");
+        assert_eq!(shapes_at(2.2, &mut app), 0, "finished");
+        assert!(!active(&ctx));
+
+        // Sign-in by hand, minutes later: waiting for the browser is a long
+        // loading state, and it is covered for all of it.
+        app.auth = AuthStatus::WaitingForBrowser {
+            url: "http://127.0.0.1:8989/login".to_string(),
+        };
+        assert!(
+            shapes_at(120.0, &mut app) > 0,
+            "runs again instead of the card's spinner"
+        );
+        assert!(active(&ctx), "and reports itself running");
+        assert!(
+            shapes_at(600.0, &mut app) > 0,
+            "ten minutes in the browser, still covered"
+        );
+
+        // Settling back to signed out dissolves into the card.
+        app.auth = AuthStatus::SignedOut;
+        assert!(shapes_at(601.0, &mut app) > 0, "dissolving, not vanished");
+        assert_eq!(shapes_at(602.0, &mut app), 0, "gone once settled");
+        assert!(!active(&ctx));
+    }
+
+    /// Soloist verifying is a loading state too: an answered Home does not
+    /// end the opening over it, and neither does the cap.
+    #[cfg(not(feature = "demo"))]
+    #[test]
+    fn the_intro_holds_over_soloist_verifying_until_it_is_ready() {
+        use crate::backend::AuthStatus;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = boot_test_app(&format!("spotifast-boot-soloist-{}", std::process::id()));
+        app.settings.soloist_enabled = true;
+        app.soloist_onboarding = crate::settings::SoloistOnboarding::Complete;
+        app.soloist_status = crate::soloist::Status::Ready {
+            name: "Soloist".to_string(),
+            version: "1".to_string(),
+            expires: 0,
+        };
+        app.auth = AuthStatus::Connected {
+            username: "someone".to_string(),
+        };
+        app.user = Some(crate::api::models::User::default());
+        // Home has answered, which alone would end the opening at MIN_SHOW.
+        app.home.requested = true;
+        assert_eq!(
+            app.soloist_view(),
+            crate::app::SoloistView::Loading,
+            "verifying, with no device yet"
+        );
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0));
+        let shapes_at = |t: f64, app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| overlay(app, ui),
+            );
+            let count = output.shapes.len();
+            output.textures_delta.clear();
+            count
+        };
+        assert!(shapes_at(0.0, &mut app) > 0, "paints over verifying");
+        assert!(
+            shapes_at(2.0, &mut app) > 0,
+            "Home is answered, but Soloist is not: still up"
+        );
+        assert!(
+            shapes_at(10.0, &mut app) > 0,
+            "past the cap, still verifying, still up"
+        );
+        assert!(active(&ctx));
+
+        // Verified: the device is paired, and the opening dissolves into
+        // the app behind it.
+        app.soloist_device_id = Some("device".to_string());
+        assert!(shapes_at(10.5, &mut app) > 0, "dissolving, not vanished");
+        assert_eq!(shapes_at(11.5, &mut app), 0, "gone once verified");
+        assert!(!active(&ctx));
+    }
+
+    /// Reduced motion shows the settled wordmark still, for exactly the
+    /// loading states the animated opening covers, and cuts to what follows
+    /// when they end: the spinner is not its fallback either.
+    #[cfg(not(feature = "demo"))]
+    #[test]
+    fn reduced_motion_shows_the_still_wordmark_then_cuts() {
+        use crate::backend::AuthStatus;
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        crate::motion::apply(&ctx, true);
+        let mut app = boot_test_app(&format!("spotifast-boot-reduced-{}", std::process::id()));
+        app.auth = AuthStatus::SignedOut;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0));
+        let shapes_at = |t: f64, app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| overlay(app, ui),
+            );
+            let count = output.shapes.len();
+            output.textures_delta.clear();
+            count
+        };
+        // Settled signed out at launch: shown where things end, at once.
+        assert_eq!(shapes_at(0.0, &mut app), 0, "no opening over the card");
+        assert!(!active(&ctx));
+
+        // Waiting for the browser: the still wordmark covers the spinner.
+        app.auth = AuthStatus::WaitingForBrowser {
+            url: "http://127.0.0.1:8989/login".to_string(),
+        };
+        assert!(
+            shapes_at(0.8, &mut app) > 0,
+            "the settled wordmark, still, over the wait"
+        );
+        let at_five = shapes_at(5.0, &mut app);
+        assert!(at_five > 0);
+        assert_eq!(
+            shapes_at(60.0, &mut app),
+            at_five,
+            "frozen: the same still frame paints again, however long"
+        );
+        assert!(active(&ctx));
+
+        // Settled again: cut at once, no dissolve.
+        app.auth = AuthStatus::SignedOut;
+        assert_eq!(shapes_at(61.0, &mut app), 0, "cut straight to the card");
+        assert!(!active(&ctx));
     }
 
     #[test]

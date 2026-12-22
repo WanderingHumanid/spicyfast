@@ -18,9 +18,9 @@ mod palette;
 
 #[cfg(feature = "lucid")]
 pub use chrome::{
-    GAP, PLAYER_CARD_HEIGHT, PLAYER_RADIUS, RADIUS, RAIL_WIDTH, backdrop, border, card,
-    card_chrome, cover_uv, enabled, glass, library_frame, page_frame, player_frame, shadow,
-    under_main_view,
+    GAP, PLAYER_CARD_HEIGHT, PLAYER_RADIUS, RADIUS, RAIL_WIDTH, SEARCH_HEIGHT, TOPBAR_HEIGHT,
+    backdrop, border, card, card_chrome, cover_uv, enabled, glass, library_frame, page_frame,
+    player_frame, shadow, under_main_view,
 };
 #[cfg(feature = "lucid")]
 pub use palette::{SEED, clean_palette, palette, palette_from_tint};

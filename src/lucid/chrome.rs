@@ -18,7 +18,12 @@ pub const RADIUS: u8 = 16;
 /// Its `--m-br`, the radius of the player.
 pub const PLAYER_RADIUS: u8 = 12;
 /// The cover rail Lucid shows in place of the expanded library.
-pub const RAIL_WIDTH: f32 = 104.0;
+pub const RAIL_WIDTH: f32 = 76.0;
+/// Lucid's top bar is taller than the plain custom header: the search pill
+/// and the home button fill it, as Spotify's one full-width bar does.
+pub const TOPBAR_HEIGHT: f32 = 56.0;
+/// The height of the Lucid search pill, matching Spotify's top bar.
+pub const SEARCH_HEIGHT: f32 = 50.0;
 
 pub fn enabled(app: &App) -> bool {
     app.settings.theme == ThemeChoice::Lucid
@@ -34,6 +39,16 @@ pub fn glass(app: &App, color: Color32) -> Color32 {
         return color;
     }
     let alpha = glass_alpha(app.palette.dark, app.settings.lucid_glass);
+    if app.palette.dark && alpha < 255 {
+        // Keep the dark floor low enough for shadows in the cover to show.
+        let base = |channel: u8| channel.saturating_sub(15);
+        return Color32::from_rgba_unmultiplied(
+            base(color.r()),
+            base(color.g()),
+            base(color.b()),
+            alpha,
+        );
+    }
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
@@ -43,9 +58,9 @@ pub fn glass(app: &App, color: Color32) -> Color32 {
 fn glass_alpha(dark: bool, glass: LucidGlass) -> u8 {
     match glass {
         LucidGlass::Off => 255,
-        LucidGlass::Soft if dark => 152,
+        LucidGlass::Soft if dark => 115,
         LucidGlass::Soft => 205,
-        LucidGlass::Clear if dark => 92,
+        LucidGlass::Clear if dark => 80,
         LucidGlass::Clear => 178,
     }
 }
@@ -86,12 +101,19 @@ pub fn border(app: &App) -> Stroke {
 /// it is drawn at nearly full strength.
 fn border_alpha(background: LucidBackground) -> u8 {
     match background {
-        LucidBackground::Cover => 145,
+        LucidBackground::Cover => 124,
         LucidBackground::Dark => 235,
     }
 }
 
 pub fn shadow(app: &App) -> Shadow {
+    // egui paints the shadow across the entire card, including its interior.
+    if app.palette.dark
+        && app.settings.lucid_background == LucidBackground::Cover
+        && app.settings.lucid_glass != LucidGlass::Off
+    {
+        return Shadow::NONE;
+    }
     Shadow {
         offset: [0, 6],
         blur: 24,
@@ -160,7 +182,7 @@ pub fn player_frame(app: &App) -> Frame {
 
 /// The playing card's own height, upright: the transport, the song, and the
 /// progress bar it draws, with Lucid's tighter padding around them.
-pub const PLAYER_CARD_HEIGHT: f32 = 72.0;
+pub const PLAYER_CARD_HEIGHT: f32 = 78.0;
 
 /// The room the player's card takes above and below its content: the gap
 /// under it and the hairline that draws inside its edge. A panel asking for
@@ -173,10 +195,26 @@ pub fn card_chrome(app: &App) -> f32 {
 /// The cover the backdrop and the bloom follow: the page's playlist, album,
 /// artist or show cover, or the playing song's where the page has none.
 fn backdrop_art(app: &App) -> Option<String> {
+    // The shell and lyrics share a single texture. Asking it for two
+    // different URLs in one frame would continually restart the blur.
+    if crate::spicy::enabled(app) {
+        return app
+            .now_playing()
+            .and_then(|now| now.art_url.or(now.art_small));
+    }
     crate::ui::page_art(app, 640).or_else(|| {
         app.now_playing()
             .and_then(|now| now.art_url.or(now.art_small))
     })
+}
+
+/// Move the crop on the playback clock. Pausing freezes it without a
+/// separate animation timer, texture upload or second copy of the cover.
+fn moving_crop(uv: Rect, seconds: f32) -> Rect {
+    let size = uv.size() * 0.88;
+    let room = (egui::Vec2::splat(1.0) - size) * 0.5;
+    let offset = vec2((seconds * 0.21).sin(), (seconds * 0.16).cos()) * room * 0.8;
+    Rect::from_center_size(uv.center() + offset, size)
 }
 
 /// Paints the blurred cover behind the panels. Called once, before them.
@@ -189,17 +227,35 @@ pub fn backdrop(app: &mut App, ui: &Ui) {
         return;
     }
     let art = backdrop_art(app);
+    let playback_time = (!crate::motion::reduced(ui.ctx())
+        && app.settings.spicy_motion.scale() > 0.0)
+        .then(|| app.now_playing().map(|now| now.position_ms as f32 / 1000.0))
+        .flatten();
     match app
         .lyrics_backdrop
         .texture(ui.ctx(), app.backend.art(), art.as_deref())
     {
         Some(texture) => {
-            // Lucid crops the cover with `background-size: cover` and runs it
-            // through `blur(32px) saturate(1.5) brightness(0.4)`: the art is
-            // always full-bleed, never stretched, and dark enough for text.
-            let [width, height] = texture.size();
+            let [width, height] = texture.resolution();
             let uv = cover_uv(vec2(width as f32, height as f32), rect.size());
-            painter.image(texture.id(), rect, uv, Color32::from_gray(102));
+            let uv = playback_time.map_or(uv, |seconds| moving_crop(uv, seconds));
+            if app.palette.dark && app.settings.lucid_glass != LucidGlass::Off {
+                painter.image(texture.id(), rect, uv, Color32::from_gray(101));
+                // A little of the sharper cached bloom restores the texture
+                // of the cover without a separate blur pass or allocation.
+                if let Some(art) = art.as_deref()
+                    && let Some(bloom) = app.lyrics_backdrop.bloom(ui.ctx(), app.backend.art(), art)
+                {
+                    painter.image(
+                        bloom.id(),
+                        rect,
+                        uv,
+                        Color32::from_rgba_unmultiplied(101, 101, 101, 58),
+                    );
+                }
+            } else {
+                painter.image(texture.id(), rect, uv, Color32::from_gray(116));
+            }
         }
         None => {
             // No cover loaded yet: still lay its colour behind the glass, so
@@ -440,8 +496,19 @@ mod tests {
         assert!(dark >= 200, "the clean hairline is not a whisper");
     }
 
-    /// The backdrop crops rather than stretches: a wide cover fills a tall
-    /// window by losing its sides, and keeps its centre.
+    #[test]
+    fn moving_cover_stays_inside_the_texture() {
+        for size in [vec2(1536.0, 864.0), vec2(320.0, 800.0)] {
+            let uv = cover_uv(vec2(640.0, 640.0), size);
+            assert_ne!(moving_crop(uv, 0.0), moving_crop(uv, 4.0));
+            for t in 0..120 {
+                let crop = moving_crop(uv, t as f32);
+                assert!(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)).contains_rect(crop));
+                assert!((crop.aspect_ratio() - uv.aspect_ratio()).abs() < 0.001);
+            }
+        }
+    }
+
     #[test]
     fn the_backdrop_crops_a_cover_to_fill_the_window() {
         let wide = cover_uv(vec2(960.0, 540.0), vec2(1440.0, 900.0));

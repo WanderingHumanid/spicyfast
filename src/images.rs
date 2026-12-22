@@ -917,6 +917,8 @@ struct Backdrops {
 #[derive(Default)]
 pub struct LyricsBackdrop {
     uri: Option<String>,
+    /// A previous texture survives a pending or failed change of cover.
+    current: bool,
     requested: bool,
     retry_at: Option<Instant>,
     pending: Option<std::sync::mpsc::Receiver<Result<Option<Backdrops>, String>>>,
@@ -936,6 +938,15 @@ const BLOOM_BLUR: f32 = 3.5;
 const BLOOM_PIXELS: u32 = 512;
 
 impl LyricsBackdrop {
+    /// Borrow the current blur without changing the page's artwork request.
+    pub fn ready_for(&self, uri: &str) -> Option<&egui::TextureHandle> {
+        if self.current && self.uri.as_deref() == Some(uri) {
+            self.texture.as_ref()
+        } else {
+            None
+        }
+    }
+
     /// The blurred backdrop for `uri`.
     ///
     /// The artwork is fetched here, from the disk cache or the network,
@@ -1049,6 +1060,7 @@ impl LyricsBackdrop {
         else {
             return;
         };
+        self.current = true;
         self.bloom_luma = bloom_luma;
         self.texture =
             Some(ctx.load_texture("lyrics-backdrop", backdrop, egui::TextureOptions::LINEAR));

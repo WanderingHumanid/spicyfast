@@ -6,3 +6,10 @@ assets/cast/** binary
 src/testdata/cast/** binary
 # The shipped skins are checked against their sources byte for byte.
 assets/skins/** -text
+# Shell scripts break with CRLF endings (on Windows checkouts most of all);
+# PowerShell scripts want CRLF. Pin both whatever autocrlf a clone uses.
+*.sh text eol=lf
+*.ps1 text eol=crlf
+# Extensionless shell scripts are not covered by the *.sh rule above.
+contrib/omarchy/spotifast-theme text eol=lf
+docs/install text eol=lf

@@ -61,6 +61,14 @@ fn main() {
         // Static libprojectM requires the GLEW library installed by vcpkg.
         if std::env::var_os("CARGO_FEATURE_MILKDROP").is_some() {
             println!("cargo:rerun-if-env-changed=VCPKG_INSTALLATION_ROOT");
+            if std::env::var_os("VCPKG_INSTALLATION_ROOT").is_none() {
+                // Without this the link fails later on glewInit with no
+                // hint that the vcpkg GLEW library was never wired in.
+                println!(
+                    "cargo:warning=VCPKG_INSTALLATION_ROOT is not set; static libprojectM needs \
+                     vcpkg's GLEW library (`vcpkg install glew:<triplet>-windows-static`)"
+                );
+            }
             if let (Some(root), Some(triplet)) =
                 (std::env::var_os("VCPKG_INSTALLATION_ROOT"), vcpkg_triplet())
             {

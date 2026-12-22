@@ -77,12 +77,12 @@ pub fn palette_from_tint(dark: bool, tint: Color32) -> Palette {
 
 fn dark_palette(tint: Color32) -> Palette {
     let seed = Tonal::from_seed(tint);
-    // A cover's hue needs more chroma than Lucid's quiet green seed before it
-    // reads as the cover in a dark surface; its tones stay the same, so text
-    // contrast does not change.
-    let tinted = tint != SEED;
-    let n = |tone: f32| seed.tone_at(seed.hue, if tinted { 0.034 } else { 0.010 }, tone);
-    let nv = |tone: f32| seed.tone_at(seed.hue, if tinted { 0.068 } else { 0.020 }, tone);
+    // The art already supplies most of the colour through the glass.
+    // Keep the fallback hue for controls on monochrome covers subtle.
+    let grey = !crate::images::has_hue([tint.r(), tint.g(), tint.b()]);
+    let n = |tone: f32| seed.tone_at(seed.hue, 0.005, tone);
+    let nv = |tone: f32| seed.tone_at(seed.hue, if grey { 0.010 } else { 0.020 }, tone);
+    let accent = |tone: f32| seed.tone_at(seed.hue, if grey { 0.082 } else { 0.150 }, tone);
     Palette {
         dark: true,
         // The surface ladder: neutral tones for the window, neutral-variant
@@ -93,12 +93,12 @@ fn dark_palette(tint: Color32) -> Palette {
         surface_hover: nv(30.0),
         surface_active: nv(35.0),
         outline: nv(44.0),
-        text: seed.neutral_variant(92.0),
-        secondary: seed.neutral_variant(78.0),
-        dim: seed.neutral_variant(58.0),
-        accent: seed.primary(80.0),
-        accent_hover: seed.primary(88.0),
-        on_accent: seed.primary(16.0),
+        text: nv(91.0),
+        secondary: nv(78.0),
+        dim: nv(58.0),
+        accent: accent(80.0),
+        accent_hover: accent(88.0),
+        on_accent: accent(23.0),
         danger: seed.tone_at(ERROR_HUE, 0.15, 80.0),
         warning: seed.tone_at(WARNING_HUE, 0.14, 82.0),
         // Menus and dialogs sit above the raised surfaces.
@@ -150,7 +150,13 @@ struct Tonal {
 impl Tonal {
     fn from_seed(seed: Color32) -> Self {
         let [r, g, b, _] = seed.to_srgba_unmultiplied();
-        let (_, _, hue) = oklch([r, g, b]);
+        // A grey pixel has no meaningful hue. Rounding noise in the
+        // conversion otherwise gives a monochrome record a brown cast.
+        let hue = if crate::images::has_hue([r, g, b]) {
+            oklch([r, g, b]).2
+        } else {
+            oklch([90, 195, 206]).2
+        };
         Self { hue }
     }
 
@@ -380,8 +386,19 @@ mod tests {
         );
     }
 
-    /// Choosing Lucid twice gives the same colours, so a palette comparison
-    /// never sees a change that is not one.
+    #[test]
+    fn grey_covers_keep_neutral_panels() {
+        for grey in [0, 76, 180, 255] {
+            let p = palette_from_tint(true, Color32::from_gray(grey));
+            assert!(p.surface.r().abs_diff(p.surface.b()) < 20);
+            assert!(p.accent.b() > p.accent.r());
+            for color in [p.surface, p.panel, p.text, p.secondary] {
+                assert!(color.r().abs_diff(color.b()) <= 10, "{color:?}");
+            }
+            assert!(p.accent.r() >= 110 && p.accent.b() > 190);
+        }
+    }
+
     #[test]
     fn lucid_palettes_are_deterministic() {
         for dark in [true, false] {

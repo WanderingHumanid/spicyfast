@@ -141,7 +141,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 .fill(super::lucid::glass(app, palette.panel))
                 .inner_margin(Margin::symmetric(12, 12))
                 .outer_margin(Margin {
-                    left: 8,
+                    left: 0,
                     right: 8,
                     top: 8,
                     bottom: 8,
@@ -152,13 +152,15 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 .inner_margin(Margin::symmetric(12, 12))
         });
     let response = panel.show(ui, |ui| {
-        let window_controls = super::window_controls_reservation(
-            ui.ctx(),
-            app.show_queue_panel,
-            app.show_lyrics_panel,
-            ui.available_width(),
-        );
-        ui.add_space(window_controls.lyrics_top);
+        if !super::lucid::enabled(app) {
+            let window_controls = super::window_controls_reservation(
+                ui.ctx(),
+                app.show_queue_panel,
+                app.show_lyrics_panel,
+                ui.available_width(),
+            );
+            ui.add_space(window_controls.lyrics_top);
+        }
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             theme::text(

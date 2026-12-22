@@ -60,16 +60,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         update::show(app, ctx);
         toasts(app, ctx, 20.0);
         caption_buttons(ui, &app.palette, app.locale);
-        // While a saved sign-in is connecting (or the browser sign-in is
-        // waiting), the ASCII opening already covers the card's spinner, so
-        // it is the first thing seen instead of the generic one. It keeps
-        // running until done, so settling back to the card dissolves too.
-        if connecting
-            || matches!(app.auth, AuthStatus::WaitingForBrowser { .. })
-            || boot::active(ctx)
-        {
-            boot::overlay(app, ui);
-        }
+        // The ASCII opening covers the card from the first frame, so the
+        // card's spinner is never the thing seen: not on a saved sign-in
+        // connecting, not waiting for the browser, and not when signing in
+        // starts again after the opening finished, which runs it again. It
+        // dissolves into the card once signing in settles, either way.
+        boot::overlay(app, ui);
         fastframe_titlebar::resize(ui);
         return;
     }
@@ -79,10 +75,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if soloist_view == crate::app::SoloistView::Loading {
             login::show(app, ui, true);
             // Verifying Soloist is a loading screen too: the ASCII opening
-            // covers it and carries on into the app behind it.
+            // covers it for as long as it lasts and carries on into the app
+            // behind it.
             boot::overlay(app, ui);
         } else {
             soloist::onboarding(app, ui);
+            // An opening that was covering the loading view dissolves into
+            // the setup instead of stopping mid-way over it.
+            if boot::active(ctx) {
+                boot::overlay(app, ui);
+            }
         }
         toasts(app, ctx, 20.0);
         caption_buttons(ui, &app.palette, app.locale);
@@ -98,6 +100,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         devices::popup(app, ctx);
         dialogs::show(app, ctx);
         toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
+        if boot::active(ctx) {
+            boot::overlay(app, ui);
+        }
         return;
     }
     if titlebar_spans_window(cfg!(target_os = "macos"), fastframe_titlebar::enabled()) {
@@ -118,11 +123,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         lucid::backdrop(app, ui);
         // Lucid keeps one bar across the whole window above the cards.
         egui::Panel::top("lucid-topbar")
-            .exact_size(theme::top_bar_height() + theme::titlebar_inset(ui.ctx()))
+            .show_separator_line(false)
+            .exact_size(lucid::TOPBAR_HEIGHT + theme::titlebar_inset(ui.ctx()))
             .frame(Frame::new().fill(Color32::TRANSPARENT))
             .show(ui, |ui| topbar::show(app, ui));
     }
-    player_bar::show(app, ui);
+    if app.lyrics_fullscreen.is_none() {
+        player_bar::show(app, ui);
+    }
     if app.lyrics_fullscreen.is_some() {
         if spicy_lyrics::enabled(app) {
             spicy_lyrics::fullscreen(app, ui);
@@ -146,9 +154,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             now_playing::side_panel(app, ui);
         }
         if spicy_lyrics::enabled(app) {
-            spicy_lyrics::side_panel(app, ui);
+            spicy_lyrics::page(app, ui);
+        } else {
+            central(app, ui);
         }
-        central(app, ui);
     }
     keep_room_for_panels(app, ctx);
     devices::popup(app, ctx);
@@ -157,7 +166,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     widgets::drag_ghost(ctx, &app.palette, app.locale);
     toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
     caption_buttons(ui, &app.palette, app.locale);
-    // The opening once per run, over the page already painted beneath it.
+    // The opening over the page already painted beneath it: once per
+    // loading episode (see `boot`), never over a page already shown.
     boot::overlay(app, ui);
     fastframe_titlebar::resize(ui);
 }
@@ -199,8 +209,7 @@ fn keep_room_for_panels(app: &App, ctx: &Context) {
             && (app.show_queue_panel
                 || app.show_lyrics_panel
                 || app.show_friends_panel
-                || app.show_now_playing_panel
-                || spicy_lyrics::enabled(app)),
+                || app.show_now_playing_panel),
     )
     .round();
     let id = Id::unique("main-min-width");
@@ -453,24 +462,43 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
         if let Some((_, offset)) = app.restore_scroll.take().filter(|(at, _)| *at == page_key) {
             area = area.vertical_scroll_offset(offset);
         }
-        let scroll = crate::autoscroll::show(ui, area, egui::Vec2b::new(false, true), |ui| {
-            Frame::new()
-                .inner_margin(Margin {
-                    left: widgets::PAGE_PADDING as i8,
-                    right: widgets::PAGE_PADDING as i8,
-                    top: 4,
-                    bottom: 48,
-                })
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    match page {
-                        Page::Home => home::show(app, ui),
-                        Page::TopSongs => collection::top_songs(app, ui),
-                        Page::NewReleases => new_releases::page(app, ui),
-                        Page::Search => search::show(app, ui),
-                        Page::LikedSongs => collection::liked(app, ui),
-                        Page::Albums | Page::Artists | Page::Podcasts | Page::Episodes => {
-                            library::show(app, ui, page)
+        let scroll = crate::autoscroll::show(
+            ui,
+            ("page", &page_key),
+            area,
+            egui::Vec2b::new(false, true),
+            |ui| {
+                let home = lucid::enabled(app) && page == Page::Home;
+                let inset = if home && ui.available_width() >= 920.0 {
+                    40
+                } else {
+                    widgets::PAGE_PADDING as i8
+                };
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: inset,
+                        right: inset,
+                        top: if home { 17 } else { 4 },
+                        bottom: 48,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        match page {
+                            Page::Home => home::show(app, ui),
+                            Page::TopSongs => collection::top_songs(app, ui),
+                            Page::NewReleases => new_releases::page(app, ui),
+                            Page::Search => search::show(app, ui),
+                            Page::LikedSongs => collection::liked(app, ui),
+                            Page::Albums | Page::Artists | Page::Podcasts | Page::Episodes => {
+                                library::show(app, ui, page)
+                            }
+                            Page::Playlist(id) => collection::playlist(app, ui, &id),
+                            Page::Album(id) => collection::album(app, ui, &id),
+                            Page::Artist(id) => artist::show(app, ui, &id),
+                            Page::Show(id) => show::show(app, ui, &id),
+                            Page::Radio(seed) => radio::radio(app, ui, &seed),
+                            Page::Queue => queue::page(app, ui),
+                            Page::Settings => settings::show(app, ui),
                         }
                         Page::Playlist(id) => collection::playlist(app, ui, &id),
                         Page::Album(id) => collection::album(app, ui, &id),

@@ -10,6 +10,7 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -102,6 +103,44 @@ class LauncherInstallTest(unittest.TestCase):
                 command = "\n".join(c.replace("/app/", str(root / "app") + "/") for c in commands_to_run)
                 subprocess.run(["bash", "-euc", command], check=True, cwd=root / "source")
                 self.check_launcher(root / "app", config["id"], config["id"], config["id"])
+
+    def test_update_sh_dispatches_to_update_ps1_on_windows_shells(self):
+        # Git Bash/MSYS2 shells on Windows must reach the PowerShell
+        # installer (which registers the Start menu shortcut Windows
+        # Search indexes) instead of failing as a non-Linux system.
+        update_sh = (ROOT / "update.sh").read_text()
+        bash = shutil.which("bash")
+        if bash:
+            subprocess.run([bash, "-n", str(ROOT / "update.sh")], check=True)
+        self.assertIn("MINGW*|MSYS*|CYGWIN*)", update_sh)
+        self.assertIn("powershell.exe", update_sh)
+        self.assertIn("update.ps1", update_sh)
+
+    def test_update_ps1_registers_the_start_menu_shortcut(self):
+        # On Windows, -RegisterOnly with a stand-in executable must install
+        # it beside the .ico and create Spotifast.lnk pointing at it; the
+        # script itself verifies the shortcut target before reporting.
+        powershell = shutil.which("powershell") or shutil.which("pwsh")
+        if not powershell:
+            self.skipTest("PowerShell is not available on this platform")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            install_dir = root / "Programs" / "Spotifast"
+            programs_dir = root / "StartMenu" / "Programs"
+            install_dir.mkdir(parents=True)
+            shutil.copyfile(sys.executable, install_dir / "spotifast.exe")
+            result = subprocess.run([
+                powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", str(ROOT / "update.ps1"),
+                "-RegisterOnly", "-InstallDir", str(install_dir),
+                "-ProgramsDir", str(programs_dir),
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('Type "Spotifast" in Start search', result.stdout)
+            shortcut = programs_dir / "Spotifast.lnk"
+            self.assertTrue(shortcut.is_file())
+            self.assertGreater(shortcut.stat().st_size, 0)
+            self.assertTrue((install_dir / "spotifast.ico").is_file())
 
     def test_native_manifest_installs_the_launcher_and_icon(self):
         config = yaml(ROOT / "native-packages.yaml")

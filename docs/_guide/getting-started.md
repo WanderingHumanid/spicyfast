@@ -132,7 +132,22 @@ Open **Settings → Appearance → Theme** and choose **Light**, **Dark**,
 appearance. Lucid is a native port of the Spicetify theme by Sachu: Material
 tonal surfaces and Spotify green, with a light and a dark palette that follow
 your desktop, floating rounded panels with Lucid's 8px gap, and the playing
-cover blurred behind them as its ambient background.
+cover blurred behind them as its ambient background. The artwork pans with
+playback and stops when paused. Reduced motion or turning Spicy Lyrics motion
+off keeps it still. On wide windows, Home can show a new release beside your
+personalised mixes. The compact Spicy Lyrics Now Playing panel uses the album
+cover or a fallback artist photo behind the song and lyrics. These are still images, not
+Spotify Canvas videos.
+
+Open Spicy Lyrics with the sparkles button. The lyrics page and full screen
+use moving layers of the song artwork when motion is enabled. Scroll to read
+ahead, then choose **Follow** or wait five seconds during playback to resume
+tracking the song. Click a timed line to seek. Home leaves the lyrics page.
+
+Press **F** to enter full screen. Move the pointer over the artwork to reveal
+playback and volume controls. The first button on the cover toolbar switches
+between a square cover and wide artwork for this session. **Esc** returns to
+the lyrics page.
 
 With Follow system, **Light mode theme** and **Dark mode theme** below it
 pick the theme for each: for example Catppuccin Latte while your computer is
@@ -235,15 +250,25 @@ sudo dnf install alsa-lib-devel pipewire-devel libxkbcommon-devel \
 
 Fedora installs libraries to `lib64`, while `projectm-sys` looks for
 libprojectM in `lib`. The checkout's `.cargo/config.toml` points CMake at
-`packaging/cmake/linux-libdir.cmake`, which pins the install directory, so
+`packaging/cmake/install-libdir.cmake`, which pins the install directory, so
 builds from inside the checkout, including `./update.sh`, find the library.
 `cargo install --git` builds a copy outside the checkout and does not read
 that file, so it still fails on Fedora; build from a clone instead, or install
 the RPM package.
 
-On Windows, libprojectM is built with Visual Studio 2022, CMake, LLVM, and
-vcpkg (`vcpkg install glew:x64-windows-static`, with
-`VCPKG_INSTALLATION_ROOT` pointing at the vcpkg folder).
+On Windows, libprojectM is built with Visual Studio 2022 (or Ninja, with
+`CMAKE_GENERATOR=Ninja`), CMake, LLVM (with `LIBCLANG_PATH` pointing at
+its `bin` folder when `llvm-config` is not on `PATH`), and vcpkg
+(`vcpkg install glew:x64-windows-static`, or the `arm64` triplet on ARM,
+with `VCPKG_INSTALLATION_ROOT` pointing at the vcpkg folder). A build
+also needs Git, for the dependency checkouts, and from a deep checkout
+folder a short `CARGO_TARGET_DIR` keeps libprojectM's paths under
+Windows' 260-character limit. From a checkout,
+`.\update.ps1` in PowerShell builds and installs for your user and
+registers the Start menu shortcut Windows Search looks for; it leaves
+MilkDrop out unless those tools are present, and `./update.sh` from Git
+Bash forwards to it. On Linux, `./update.sh` also refreshes the desktop
+launcher caches, so the app appears in the desktop's search.
 
 With [Nix](https://nixos.org), `nix develop` in a checkout provides all of it,
 along with the exact toolchain `rust-toolchain.toml` pins.
