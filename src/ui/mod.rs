@@ -396,7 +396,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
         // The wash belongs to the page's hero, so it scrolls away with
         // it. The page's offset is known once it has been laid out, so
         // the previous frame's serves.
-        let scrolled_id = Id::new(("page-scrolled", page.encode()));
+        let scrolled_id = Id::unique(("page-scrolled", page.encode()));
         let scrolled = ui
             .ctx()
             .data(|data| data.get_temp::<f32>(scrolled_id))
@@ -453,9 +453,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let page_key = page.encode();
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt(("page", &page_key))
-            .auto_shrink([false, false]);
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if lucid::enabled(app) {
             area = area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         }
@@ -500,23 +498,21 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             Page::Queue => queue::page(app, ui),
                             Page::Settings => settings::show(app, ui),
                         }
-                        Page::Playlist(id) => collection::playlist(app, ui, &id),
-                        Page::Album(id) => collection::album(app, ui, &id),
-                        Page::Artist(id) => artist::show(app, ui, &id),
-                        Page::Show(id) => show::show(app, ui, &id),
-                        Page::Radio(seed) => radio::radio(app, ui, &seed),
-                        Page::Queue => queue::page(app, ui),
-                        Page::Settings => settings::show(app, ui),
-                    }
-                });
-            if app.dialog.is_none() && !app.show_devices {
-                keys::scroll_page(ui);
-            }
-        });
-        app.page_scroll = Some((page_key, scroll.state.offset.y));
+                    });
+                if app.dialog.is_none() && !app.show_devices {
+                    keys::scroll_page(ui);
+                }
+            },
+        );
+        app.page_scroll = Some((page_key, scroll.state.clamped_offset().y));
         ui.ctx()
-            .data_mut(|data| data.insert_temp(scrolled_id, scroll.state.offset.y));
-        header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
+            .data_mut(|data| data.insert_temp(scrolled_id, scroll.state.clamped_offset().y));
+        header_shadow(
+            ui,
+            scroll.inner_rect,
+            scroll.state.clamped_offset().y,
+            palette.dark,
+        );
     });
 }
 

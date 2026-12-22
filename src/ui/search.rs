@@ -103,7 +103,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         palette.text,
     );
     ui.add_space(12.0);
-    let id = egui::Id::new("search-page");
+    let id = egui::Id::unique("search-page");
     let before = app.search.query.clone();
     let selected = egui::TextEdit::load_state(ui.ctx(), id)
         .and_then(|state| state.cursor.char_range())
@@ -236,9 +236,8 @@ fn browse(app: &mut App, ui: &mut egui::Ui) {
                 let colour = colours[index];
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(tile_width, tile_height), Sense::click());
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *label)
-                });
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
                 if ui.is_rect_visible(rect) {
                     let fill = if ui.rect_contains_pointer(rect) {
                         super::blend(colour, Color32::WHITE, 0.10)

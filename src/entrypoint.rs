@@ -1646,7 +1646,7 @@ impl eframe::App for Shell {
         }
         if self.focus_close {
             ctx.data_mut(|data| {
-                data.insert_persisted(egui::Id::new("demo-focus-close"), true);
+                data.insert_persisted(egui::Id::unique("demo-focus-close"), true);
             });
         }
     }

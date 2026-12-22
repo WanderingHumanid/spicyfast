@@ -508,7 +508,7 @@ pub fn actions_row(
         }
         // Only share the row when the field still fits with room to
         // breathe; otherwise it goes on its own row below.
-        if let Some(text) = filter.as_deref_mut()
+        if let Some(text) = filter.as_mut()
             && ui.available_width() >= 260.0
         {
             filter_beside_buttons = true;
@@ -517,7 +517,7 @@ pub fn actions_row(
                     ui,
                     &palette,
                     locale,
-                    egui::Id::new(("collection-filter", actions.name)),
+                    egui::Id::unique(("collection-filter", actions.name)),
                     text,
                     &gettext(locale, "Filter"),
                     220.0,
@@ -538,7 +538,7 @@ pub fn actions_row(
                     ui,
                     &palette,
                     locale,
-                    egui::Id::new(("collection-filter", actions.name)),
+                    egui::Id::unique(("collection-filter", actions.name)),
                     text,
                     &gettext(locale, "Filter"),
                     ui.available_width().min(220.0),

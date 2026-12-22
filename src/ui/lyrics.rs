@@ -377,6 +377,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
                 if lyrics.synced {
                     theme::lyric_edge(ui, &response, &palette, rect);
                 }
+                if is_active {
+                    sung_center = Some(rect.center().y);
+                    sung_height = rect.height();
+                }
+                last_bottom = rect.bottom();
                 if lyrics.synced
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms
@@ -1134,6 +1139,11 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 if lyrics.synced {
                     theme::lyric_edge(ui, &response, &palette, rect);
                 }
+                if is_active {
+                    sung_center = Some(rect.center().y);
+                    sung_height = rect.height();
+                }
+                last_bottom = rect.bottom();
                 if lyrics.synced
                     && response.clicked()
                     && let Some(at_ms) = line.at_ms

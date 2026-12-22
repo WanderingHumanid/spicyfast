@@ -537,7 +537,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::Open(Page::Home));
                 }
             }
-            let id = egui::Id::new("global-search");
+            let id = egui::Id::unique("global-search");
             let before = app.search.query.clone();
             if app.search.focus_requested {
                 app.search.focus_requested = false;

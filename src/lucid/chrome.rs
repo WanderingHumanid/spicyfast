@@ -300,7 +300,7 @@ pub fn under_main_view(app: &mut App, ui: &Ui, page: Rect) {
         return;
     };
     let rect = Rect::from_min_size(page.min, vec2(page.width(), height));
-    let [width, height] = texture.size();
+    let [width, height] = texture.resolution();
     let uv = cover_uv(vec2(width as f32, height as f32), rect.size());
     let painter = ui.painter().with_clip_rect(page.intersect(ui.clip_rect()));
     paint_bloom(

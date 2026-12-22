@@ -726,13 +726,17 @@ fn show_icon_button(
             color,
             hover,
         };
-        let pressed = response.is_pointer_button_down_on();
-        if pressed {
-            ui.painter()
-                .rect_filled(rect.shrink(2.0), 4.0, hover.gamma_multiply(0.22));
-        }
-        let scale = if pressed { 0.86 } else { 1.0 };
-        paint_icon(ui, icon, rect, size * scale, tint);
+        show(button.style(&style))
+    }
+}
+
+/// Names an icon button by its tooltip and shows the tooltip.
+fn name_icon_button(ui: &egui::Ui, response: Response, tooltip: &str) -> Response {
+    // fastframe-ui names an icon-only button by its label, which it has none of.
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
+    if response.gained_focus() {
+        response.scroll_to_me(None);
     }
     if tooltip.is_empty() {
         response

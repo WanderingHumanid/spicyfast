@@ -6240,6 +6240,8 @@ impl App {
             if self.applied_dark.is_some_and(|was| was != dark) {
                 self.accents.clear();
                 self.accent_pending.clear();
+                self.accent_missing.clear();
+                self.accent_failed.clear();
             }
             self.applied_dark = Some(dark);
         }

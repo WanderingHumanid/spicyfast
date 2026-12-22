@@ -26,6 +26,7 @@ pub mod liked;
 pub mod limiter;
 pub mod link;
 pub mod local_tags;
+pub mod look;
 pub mod lucid;
 pub mod lyrics;
 #[cfg(target_os = "macos")]

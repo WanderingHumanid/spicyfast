@@ -2605,7 +2605,9 @@ mod tests {
 
     /// Lucid pages without artwork (Home, Search) leave the playing song's
     /// backdrop alone instead of clearing and re-blurring it every frame.
-    #[cfg(feature = "lucid")]
+    /// The demo feature installs the covers it loads, so without it there is
+    /// no backdrop here to keep.
+    #[cfg(all(feature = "lucid", feature = "demo"))]
     #[test]
     fn lucid_home_keeps_the_backdrop_it_is_showing() {
         let (ctx, mut app) = accessible_app("lucid-home-backdrop");

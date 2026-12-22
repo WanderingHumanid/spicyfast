@@ -1762,7 +1762,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, rect: Rect, top_inset: f32, fullsc
         }
         Loadable::Loaded(Some(lyrics)) => lyrics,
     };
-    let motion_id = egui::Id::new("spicy-lyrics-motion");
+    let motion_id = egui::Id::unique("spicy-lyrics-motion");
     let mut motion = ui
         .ctx()
         .data_mut(|data| data.remove_temp::<Motion>(motion_id))
@@ -2978,7 +2978,11 @@ fn draw_line(
         Sense::hover(),
     );
     let rect = Rect::from_min_size(pos2(left, slot.top()), slot.size());
-    let response = ui.interact(rect, ui.id().with(("spicy-line", index)), Sense::click());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("spicy-line", index)),
+        Sense::click(),
+    );
     theme::focus_ring(ui, &response);
     let hovered = response.hovered();
     let painter = ui.painter().with_clip_rect(ui.clip_rect());

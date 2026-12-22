@@ -925,6 +925,8 @@ pub struct LyricsBackdrop {
     texture: Option<egui::TextureHandle>,
     bloom: Option<egui::TextureHandle>,
     bloom_luma: f32,
+    /// Whether `texture` has no see-through pixel.
+    opaque: bool,
 }
 
 /// How long a backdrop whose artwork failed to download waits to ask again.
@@ -997,6 +999,7 @@ impl LyricsBackdrop {
                 uri: uri.map(str::to_owned),
                 texture: self.texture.take().filter(|_| uri.is_some()),
                 bloom: self.bloom.take().filter(|_| uri.is_some()),
+                opaque: self.opaque,
                 ..Default::default()
             };
         }
@@ -1062,10 +1065,18 @@ impl LyricsBackdrop {
         };
         self.current = true;
         self.bloom_luma = bloom_luma;
+        self.opaque = backdrop.pixels().iter().all(|pixel| pixel.a() == 255);
         self.texture =
             Some(ctx.load_texture("lyrics-backdrop", backdrop, egui::TextureOptions::LINEAR));
         self.bloom =
             Some(ctx.load_texture("lyrics-backdrop-bloom", bloom, egui::TextureOptions::LINEAR));
+    }
+
+    /// Whether the backdrop last handed out fills its whole picture. A
+    /// cover with see-through parts, as a local file can carry, shows
+    /// whatever is painted behind it through them.
+    pub fn is_opaque(&self) -> bool {
+        self.opaque
     }
 }
 
@@ -1084,12 +1095,12 @@ fn blur_cover(bytes: &[u8]) -> Option<Backdrops> {
 
 /// A colour image's mean perceptual lightness, 0..=1.
 fn mean_luma(image: &egui::ColorImage) -> f32 {
-    let pixels = image.pixels.len();
+    let pixels = image.pixels().len();
     if pixels == 0 {
         return 0.0;
     }
     let sum: f32 = image
-        .pixels
+        .pixels()
         .iter()
         .map(|pixel| {
             (0.2126 * f32::from(pixel.r())

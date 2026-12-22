@@ -3271,8 +3271,8 @@ pub(crate) fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut 
     ui.add_space(4.0);
     crate::autoscroll::show(
         ui,
+        id,
         egui::ScrollArea::horizontal()
-            .id_salt(id)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden),
         egui::Vec2b::new(true, false),
         |ui| {
